@@ -108,6 +108,77 @@ If `/dev/dri` is not present at runtime, the container falls back to CPU-only
 encoding automatically — the preset's `VideoEncoder` (x264 by default) controls
 the actual codec.
 
+## Full docker compose example
+
+This example shows every option in use: custom input/output/config folders,
+all watcher environment overrides, a pinned HandBrake ref, GPU (VAAPI) device
+passthrough, and the read-only input mount. Save it as `docker-compose.yml`
+and adjust the host paths to your media library.
+
+```yaml
+services:
+  handbrake-batch:
+    build:
+      context: .
+      args:
+        # Set "1" to install VAAPI drivers and build HandBrake with --enable-vaapi.
+        # Leave "0" (or omit) for CPU-only encoding.
+        GPU: "1"
+        # Pin a specific HandBrake ref (tag/branch/commit). Defaults to master.
+        HANDBRAKE_REF: "1.9.0"
+    image: handbrake-batch:latest
+    container_name: handbrake-batch
+    restart: unless-stopped
+    environment:
+      - INPUT_DIR=/input
+      - OUTPUT_DIR=/output
+      - CONFIG_DIR=/config
+      - PRESET_FILE=/config/preset.json
+      - PRESET_NAME=ReBurn for HB (linux) 1.x v1.0
+      - HAND_BRAKE=/usr/local/bin/HandBrakeCLI
+      - FFPROBE=/usr/bin/ffprobe
+      - DRY_RUN=0
+      - MAX_JOBS=2
+      - STABILITY_SECONDS=60
+      - MAX_ATTEMPTS=5
+      - SHUTDOWN_GRACE=300
+      - POLL_INTERVAL=5s
+    volumes:
+      # Watched source folder — mounted read-only so the container cannot modify it.
+      - /mnt/media/input:/input:ro
+      # Processed .m4v files land here, mirrored from input's folder structure.
+      - /mnt/media/output:/output
+      # HandBrake preset JSON and optional config.json.
+      - /mnt/media/config:/config:ro
+    # GPU (VAAPI) passthrough for Intel/AMD /dev/dri. Requires GPU: "1" build arg.
+    devices:
+      - /dev/dri:/dev/dri
+    healthcheck:
+      # The watcher touches /output/.heartbeat each loop iteration.
+      test: ["CMD", "test", "-f", "/output/.heartbeat"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+```
+
+```bash
+# Build with GPU support and run.
+docker compose up --build
+
+# CPU-only (omit GPU build arg and the devices: block above).
+docker compose up --build
+
+# View logs until the heartbeat appears and the healthcheck goes healthy.
+docker compose logs -f
+
+# Confirm the container is healthy.
+docker compose ps
+
+# Drop media files into the host input folder; processed .m4v files appear
+# in the host output folder.
+```
+
 ## Building HandBrake from source
 
 There is no official Linux CLI release tarball for HandBrake (only a Flatpak,
