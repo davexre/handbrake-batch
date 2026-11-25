@@ -34,13 +34,13 @@ set -uo pipefail
 # Configuration
 # --------------------------------------------------------------------
 
-HAND_BRAKE="${HAND_BRAKE:-HandBrakeCLI}"
-FFPROBE="${FFPROBE:-ffprobe}"
+HAND_BRAKE="${HAND_BRAKE:-/usr/local/bin/HandBrakeCLI}"
+FFPROBE="${FFPROBE:-/usr/bin/ffprobe}"
 
-PRESET_FILE="${PRESET_FILE:-$HOME/Desktop/ReBurn for HB (linux) 1.x v1.0.json}"
-PRESET_NAME="ReBurn for HB (linux) 1.x v1.0"
+PRESET_FILE="${PRESET_FILE:-/config/preset.json}"
+PRESET_NAME="${PRESET_NAME:-ReBurn for HB (linux) 1.x v1.0}"
 
-OUTPUT_DIR="${OUTPUT_DIR:-$HOME/Desktop}"
+OUTPUT_DIR="${OUTPUT_DIR:-/output}"
 
 DRY_RUN=0
 

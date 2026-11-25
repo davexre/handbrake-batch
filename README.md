@@ -1,0 +1,160 @@
+# handbrake-batch
+
+Watched-folder media transcoder for Linux media servers. A Go daemon watches an
+input folder, transcodes new or changed `.mkv`/`.mp4`/`.m4v` files with
+HandBrakeCLI, and publishes `.m4v` outputs to a separate output folder.
+
+Designed to run as a Docker container on a media server. CPU-only by default;
+optional GPU (VAAPI via `/dev/dri`) with a build arg.
+
+## How it works
+
+1. **Watch** — The Go watcher recursively scans the input folder for new or
+   changed media files.
+2. **Stability gate** — A file is only enqueued once its size and mtime are
+   unchanged for `STABILITY_SECONDS` (default 60s), so in-progress copies are
+   never picked up mid-write.
+3. **Transcode** — Each file is handed to `hbbatch`, which selects audio and
+   subtitle tracks per its built-in policy (English audio preferred, forced
+   subtitles burned, Foreign Audio Scan fallback).
+4. **Publish** — Encodes land in `<output>/.inprogress/…` and are atomically
+   `mv`ed into their final mirrored path, so consumers never see a partial file.
+5. **Failure handling** — Failed encodes get a `.failed` sidecar with attempt
+   count and last error, exponential backoff (`2^attempt` minutes), and are
+   parked after `MAX_ATTEMPTS` (default 5). A source file change re-arms a
+   parked job.
+
+## Quick start
+
+```bash
+# 1. Clone and enter the directory.
+cd handbrake-batch
+
+# 2. Copy the env example and adjust paths if needed.
+cp .env.example .env
+
+# 3. Place your HandBrake preset JSON at ./config/preset.json.
+#    (The repo ships "ReBurn for HB (linux) 1.x v1.0.json" as a reference.)
+
+# 4. Build and run.
+docker compose up --build
+
+# 5. Drop media files into ./input. Processed .m4v files appear in ./output.
+```
+
+## Directory layout
+
+```
+handbrake-batch/
+├── hbbatch                      # HandBrakeCLI transcoder (shell script)
+├── Dockerfile                   # Multi-stage image (Go builder + Debian slim)
+├── docker-compose.yml           # Single service, three volume mounts
+├── .env.example                 # Environment variable defaults
+├── README.md                    # This file
+├── GLOSSARY.md                  # Domain terms
+├── ReBurn for HB (linux) 1.x v1.0.json   # Reference HandBrake preset
+├── watcher/                     # Go watcher daemon
+│   ├── go.mod
+│   ├── cmd/watcher/main.go      # Entrypoint, signal handling, heartbeat
+│   └── internal/
+│       ├── config/              # Env + /config/config.json loading
+│       ├── poller/              # fsnotify + polling, stability gate
+│       ├── queue/               # Job queue, dedupe, park/re-arm
+│       ├── encode/              # hbbatch exec, exit codes
+│       └── state/               # .failed sidecar read/write
+└── input/                       # (you create) watched media folder
+├── output/                      # (created) processed .m4v files
+└── config/                      # (you create) preset.json + config.json
+```
+
+## Configuration
+
+All settings are environment variables (`.env.example` documents them). The
+watcher also reads an optional flat JSON file at `/config/config.json` whose
+keys mirror the env var names; env vars take precedence.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `INPUT_DIR` | `/input` | Watched source folder (read-only mount) |
+| `OUTPUT_DIR` | `/output` | Published `.m4v` destination folder |
+| `CONFIG_DIR` | `/config` | Preset + config mount |
+| `PRESET_FILE` | `/config/preset.json` | HandBrake preset JSON path |
+| `PRESET_NAME` | `ReBurn for HB (linux) 1.x v1.0` | HandBrake preset name (from JSON) |
+| `HAND_BRAKE` | `/usr/local/bin/HandBrakeCLI` | HandBrakeCLI executable |
+| `FFPROBE` | `/usr/bin/ffprobe` | ffprobe executable |
+| `DRY_RUN` | `0` | `1` = show commands, don't encode |
+| `MAX_JOBS` | `1` | Concurrent encodes (goroutines) |
+| `STABILITY_SECONDS` | `60` | Size+mtime stability window before enqueue |
+| `MAX_ATTEMPTS` | `5` | Retries before a job is parked |
+| `SHUTDOWN_GRACE` | `300` | Seconds to let in-flight encode finish on SIGTERM |
+| `POLL_INTERVAL` | `5s` | Fallback poll interval (fsnotify primary) |
+
+## GPU support
+
+GPU is optional but first-class. Build with `GPU=1` to install VAAPI drivers
+and build HandBrake with `--enable-vaapi`, then map `/dev/dri` into the
+container:
+
+```bash
+# Build with VAAPI drivers (Intel/AMD /dev/dri).
+docker build --build-arg GPU=1 -t handbrake-batch:gpu .
+
+# Run with /dev/dri passthrough.
+docker run --device /dev/dri:/dev/dri ...
+```
+
+With `docker compose`, uncomment the `devices:` block in `docker-compose.yml`.
+If `/dev/dri` is not present at runtime, the container falls back to CPU-only
+encoding automatically — the preset's `VideoEncoder` (x264 by default) controls
+the actual codec.
+
+## Building HandBrake from source
+
+There is no official Linux CLI release tarball for HandBrake (only a Flatpak,
+which we do not use), so the Dockerfile builds HandBrake from source using the
+official build process
+(https://handbrake.fr/docs/en/latest/developer/build-linux.html).
+
+By default it tracks `master`. Pin a specific ref with:
+
+```bash
+docker build --build-arg HANDBRAKE_REF=1.9.0 -t handbrake-batch:cpu .
+```
+
+The build installs the full Debian dependency set from the official HandBrake
+docs, configures with `--disable-gtk` (CLI only), and adds `--enable-vaapi`
+when `GPU=1`. The resulting `HandBrakeCLI` binary is copied into the final
+runtime image.
+
+## hbbatch preset notes
+
+The reference preset (`ReBurn for HB (linux) 1.x v1.0.json`) has two audio
+output slots (AC3 passthrough + AAC transcode) and Foreign Audio Search enabled.
+`hbbatch` selects one English audio input and duplicates it into both output
+slots; subtitles use Foreign Audio Scan burned into the output.
+
+`PRESET_NAME` is a static default (not derived from the JSON) so that preset
+files containing multiple presets don't cause ambiguity. Override with the
+`PRESET_NAME` env var if your preset differs.
+
+## Development
+
+Run the watcher locally (requires Go 1.20+ and HandBrakeCLI + ffprobe on PATH):
+
+```bash
+cd watcher
+go mod tidy
+go run ./cmd/watcher \
+  -input-dir /tmp/input \
+  -output-dir /tmp/output
+```
+
+No `Makefile` in v1 — `docker compose` is the primary interface.
+
+## Roadmap (out of v1)
+
+- Web UI / HTTP API
+- Plex / Jellyfin library rescan notifications
+- Metadata lookup or automatic file renaming
+- Per-content-type preset routing
+- Queue dashboard / metrics

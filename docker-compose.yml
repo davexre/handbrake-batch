@@ -1,0 +1,43 @@
+services:
+  handbrake-batch:
+    build:
+      context: .
+      args:
+        # Set GPU: "1" to install VAAPI drivers for Intel/AMD /dev/dri passthrough.
+        # Leave "0" for CPU-only encoding.
+        GPU: "0"
+    image: handbrake-batch:latest
+    container_name: handbrake-batch
+    restart: unless-stopped
+    environment:
+      - INPUT_DIR=/input
+      - OUTPUT_DIR=/output
+      - CONFIG_DIR=/config
+      - PRESET_FILE=/config/preset.json
+      - PRESET_NAME=${PRESET_NAME:-ReBurn for HB (linux) 1.x v1.0}
+      - HAND_BRAKE=/usr/local/bin/HandBrakeCLI
+      - FFPROBE=/usr/bin/ffprobe
+      - DRY_RUN=0
+      - MAX_JOBS=1
+      - STABILITY_SECONDS=60
+      - MAX_ATTEMPTS=5
+      - SHUTDOWN_GRACE=300
+      - POLL_INTERVAL=5s
+    volumes:
+      # Mount your media input folder read-only.
+      - ./input:/input:ro
+      # Processed .m4v files appear here, mirrored from input's folder structure.
+      - ./output:/output
+      # Mount HandBrake preset JSON and optional config.json here.
+      - ./config:/config:ro
+    # Uncomment for GPU passthrough (Intel/AMD VAAPI via /dev/dri).
+    # Requires GPU: "1" build arg and /dev/dri on the host.
+    # devices:
+    #   - /dev/dri:/dev/dri
+    healthcheck:
+      # The watcher touches /output/.heartbeat each loop iteration.
+      test: ["CMD", "test", "-f", "/output/.heartbeat"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s

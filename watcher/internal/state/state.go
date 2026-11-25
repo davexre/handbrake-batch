@@ -1,0 +1,59 @@
+package state
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"time"
+)
+
+// FailureRecord is the contents of a .failed sidecar file next to an
+// output path.
+type FailureRecord struct {
+	Attempts   int    `json:"attempts"`
+	LastError  string `json:"last_error"`
+	LastFailed string `json:"last_failed"` // RFC3339
+}
+
+// SidecarPath returns the .failed sidecar path for a given output path.
+func SidecarPath(outputPath string) string {
+	return outputPath + ".failed"
+}
+
+// Load reads a .failed sidecar file. Returns os.ErrNotExist if absent.
+func Load(path string) (*FailureRecord, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var rec FailureRecord
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return nil, fmt.Errorf("parsing %s: %w", path, err)
+	}
+	return &rec, nil
+}
+
+// Save writes a .failed sidecar file atomically (write temp, rename).
+func Save(path string, rec *FailureRecord) error {
+	data, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// Remove deletes a .failed sidecar file (no error if already absent).
+func Remove(path string) error {
+	err := os.Remove(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// Now returns the current time as RFC3339 (separated out for testing).
+var Now = func() time.Time { return time.Now() }
