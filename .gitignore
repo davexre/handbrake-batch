@@ -1,0 +1,13 @@
+# macOS
+.DS_Store
+
+# Local dev output (not committed)
+input/
+output/
+config/
+
+# Editor / IDE
+.idea/
+.vscode/
+*.swp
+*.swo

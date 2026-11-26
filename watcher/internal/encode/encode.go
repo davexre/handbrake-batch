@@ -1,0 +1,115 @@
+package encode
+
+import (
+	"context"
+	"fmt"
+	"os/exec"
+	"strings"
+)
+
+// Result describes the outcome of running hbbatch for one file.
+type Result struct {
+	Success   bool
+	Skip      bool      // output already existed; not encoded
+	ExitCode  int
+	Stderr    string
+}
+
+// Encoder runs hbbatch.sh for a single file.
+type Encoder struct {
+	hbbatchPath string
+	env         []string
+	dryRun      bool
+}
+
+// NewEncoder creates an Encoder that execs hbbatchPath with the given
+// environment variables. When dryRun is true, hbbatch is invoked with
+// DRY_RUN=1 so it only prints the would-be command.
+func NewEncoder(hbbatchPath string, env []string, dryRun bool) *Encoder {
+	return &Encoder{
+		hbbatchPath: hbbatchPath,
+		env:         env,
+		dryRun:      dryRun,
+	}
+}
+
+// Encode runs hbbatch for the given source and output paths. It honors
+// hbbatch's exit-code contract:
+//   0 = success, 1 = skip/recoverable (output exists or similar), other = hard failure.
+func (e *Encoder) Encode(ctx context.Context, sourcePath, outputPath string) (*Result, error) {
+	args := []string{sourcePath}
+	if e.dryRun {
+		args = append([]string{"-n"}, args...)
+	}
+
+	cmd := exec.CommandContext(ctx, e.hbbatchPath, args...)
+	cmd.Env = e.env
+
+	out, err := cmd.CombinedOutput()
+	result := &Result{
+		ExitCode: -1,
+		Stderr:   string(out),
+	}
+
+	if err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			result.ExitCode = exitErr.ExitCode()
+		} else {
+			result.ExitCode = -1
+			result.Stderr = fmt.Sprintf("hbbatch invocation error: %v\n%s", err, result.Stderr)
+		}
+	} else {
+		result.ExitCode = 0
+	}
+
+	switch result.ExitCode {
+	case 0:
+		result.Success = true
+	case 1:
+		result.Success = false
+		result.Skip = true
+	default:
+		result.Success = false
+	}
+
+	return result, nil
+}
+
+// EnvFor builds the environment slice for hbbatch from config values.
+func EnvFor(inputDir, outputDir, presetFile, presetName, handBrake, ffProbe string, dryRun bool) []string {
+	env := []string{
+		"INPUT_DIR=" + inputDir,
+		"OUTPUT_DIR=" + outputDir,
+		"PRESET_FILE=" + presetFile,
+		"PRESET_NAME=" + presetName,
+		"HAND_BRAKE=" + handBrake,
+		"FFPROBE=" + ffProbe,
+	}
+	if dryRun {
+		env = append(env, "DRY_RUN=1")
+	} else {
+		env = append(env, "DRY_RUN=0")
+	}
+	return env
+}
+
+// IsRecoverable reports whether an exit code means the file should be
+// retried later rather than abandoned.
+func IsRecoverable(exitCode int) bool {
+	return exitCode == 1 || exitCode == -1
+}
+
+// FormatError produces a human-readable one-line error from a Result.
+func (r *Result) FormatError(sourcePath string) string {
+	if r.Skip {
+		return fmt.Sprintf("skip: %s", sourcePath)
+	}
+	if r.Success {
+		return fmt.Sprintf("success: %s", sourcePath)
+	}
+	trimmed := strings.TrimSpace(r.Stderr)
+	if trimmed == "" {
+		trimmed = fmt.Sprintf("exit code %d", r.ExitCode)
+	}
+	return fmt.Sprintf("fail: %s — %s", sourcePath, trimmed)
+}
