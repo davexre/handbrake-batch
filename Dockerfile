@@ -23,13 +23,10 @@ FROM golang:1.24-bookworm AS builder
 
 WORKDIR /build
 
-# Go module files first for layer caching.
-COPY watcher/go.mod watcher/go.sum* ./
-RUN go mod download
-
 # Copy watcher source and build static binary.
 COPY watcher/ ./
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /watcher ./cmd/watcher
+RUN go mod download \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /watcher ./cmd/watcher
 
 # --------------------------------------------------------------------
 # Stage 2 — HandBrake build from source
