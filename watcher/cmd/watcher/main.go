@@ -25,6 +25,14 @@ var (
 	dryRun    = flag.Bool("dry-run", false, "show commands without encoding")
 )
 
+// encodeInFlight tracks an encode currently running in a worker so that a
+// source-file change (e.g. a Sonarr quality upgrade replacing the file while
+// it is being transcoded) can signal it to stop.
+type encodeInFlight struct {
+	cancel context.CancelFunc
+	output string
+}
+
 func main() {
 	flag.Parse()
 
@@ -54,13 +62,37 @@ func main() {
 		cfg.HandBrake, cfg.FFProbe, cfg.DryRun,
 	), cfg.DryRun)
 
+	// inFlight tracks encodes currently running so that a source-file change
+	// (e.g. a Sonarr quality upgrade replacing the file mid-encode) can
+	// signal the in-flight HandBrake process to stop before re-processing.
+	inFlight := make(map[string]*encodeInFlight)
+	var inFlightMu sync.Mutex
+
+	// onChange fires when an enqueued file changes on disk. If that file is
+	// currently being encoded, signal the encode to stop; the worker then
+	// cleans up partial output and the poller re-enqueues the file once it
+	// re-stabilizes (fresh job, attempts reset).
+	onChange := func(path string) {
+		inFlightMu.Lock()
+		inf, ok := inFlight[path]
+		if ok {
+			delete(inFlight, path)
+		}
+		inFlightMu.Unlock()
+		if !ok {
+			return // not currently being encoded
+		}
+		log.Printf("source file changed mid-encode, signalling stop: %s", path)
+		inf.cancel()
+	}
+
 	var wg sync.WaitGroup
 	workerStop := make(chan struct{})
 
 	// Start worker pool.
 	for i := 0; i < cfg.MaxJobs; i++ {
 		wg.Add(1)
-		go worker(i, q, enc, cfg, workerStop, &wg)
+		go worker(i, q, enc, cfg, workerStop, &wg, inFlight, &inFlightMu)
 	}
 
 	// Heartbeat: touch /output/.heartbeat every 5s for the container healthcheck.
@@ -80,7 +112,7 @@ func main() {
 
 	// Run the poller. It calls onCandidate for each stable file, which
 	// enqueues a job into the shared queue for the worker pool.
-	p := poller.New(cfg.InputDir, cfg.StabilitySec)
+	p := poller.New(cfg.InputDir, cfg.StabilitySec, onChange)
 	pollerDone := make(chan error, 1)
 	go func() {
 		pollerDone <- p.Run(ctx, func(path string) {
@@ -117,7 +149,7 @@ func main() {
 }
 
 // worker dequeues jobs and encodes them in a loop until stop is closed.
-func worker(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, stop <-chan struct{}, wg *sync.WaitGroup) {
+func worker(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, stop <-chan struct{}, wg *sync.WaitGroup, inFlight map[string]*encodeInFlight, inFlightMu *sync.Mutex) {
 	defer wg.Done()
 	log.Printf("worker started: id=%d", id)
 
@@ -140,8 +172,32 @@ func worker(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 		// Run encode with a per-job context so a single stuck file doesn't
 		// block the worker forever during graceful shutdown.
 		jobCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownGrace)
+
+		// Register this encode so a source-file change can signal it to stop.
+		inFlightMu.Lock()
+		inFlight[job.SourcePath] = &encodeInFlight{cancel: cancel, output: job.OutputPath}
+		inFlightMu.Unlock()
+		defer func() {
+			inFlightMu.Lock()
+			delete(inFlight, job.SourcePath)
+			inFlightMu.Unlock()
+			cancel()
+		}()
+
 		result, err := enc.Encode(jobCtx, job.SourcePath, job.OutputPath)
-		cancel()
+
+		// If the context was cancelled, the source file changed mid-encode
+		// (e.g. a Sonarr quality upgrade). HandBrake/hbbatch was signalled to
+		// stop. Remove any partial output so the re-enqueued job won't skip
+		// it, then return to the loop — the poller re-enqueues the file once
+		// it re-stabilizes (fresh job, attempts reset).
+		if jobCtx.Err() == context.Canceled {
+			if job.OutputPath != "" {
+				os.Remove(job.OutputPath)
+			}
+			log.Printf("encode cancelled due to source file change; will re-process once stable: worker=%d file=%s", id, job.SourcePath)
+			continue
+		}
 
 		if err != nil {
 			log.Printf("encode invocation error: worker=%d file=%s err=%v", id, job.SourcePath, err)

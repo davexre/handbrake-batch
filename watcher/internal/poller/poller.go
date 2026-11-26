@@ -39,27 +39,38 @@ func IsIgnored(path string) bool {
 // Poller watches an input directory recursively and reports candidate files
 // once they are stable (size + mtime unchanged for stabilitySeconds). It uses
 // fsnotify when available and falls back to pure polling.
+//
+// onCandidate is invoked when a file becomes stable for the first time or
+// re-stabilizes after a change (i.e. it (re-)enters the encode queue).
+// onChange is invoked when a file that has already been enqueued changes
+// size/mtime — for example, Sonarr replacing a file with a higher-quality
+// encode while it is being processed. The watcher uses onChange to signal
+// the in-flight encode to stop.
 type Poller struct {
 	inputDir         string
 	stabilitySeconds int
-	onCandidate      func(path string)
+	onCandidate      func(path string) // file (re-)stable -> (re-)enqueue
+	onChange         func(path string) // enqueued file changed -> cancel in-flight encode
 	mu               sync.Mutex
 	pending          map[string]*pendingFile // keyed by path
 	stop             chan struct{}
 }
 
 type pendingFile struct {
-	path       string
-	lastSize   int64
-	lastMod    time.Time
-	stableAt   time.Time // when size+mtime last became stable
+	path     string
+	lastSize int64
+	lastMod  time.Time
+	stableAt time.Time // when size+mtime last became stable
+	enqueued bool      // onCandidate has been called for this stability cycle
 }
 
-// New creates a Poller for inputDir.
-func New(inputDir string, stabilitySeconds int) *Poller {
+// New creates a Poller for inputDir. onChange reports changes to files that
+// have already been enqueued (used to cancel in-flight encodes).
+func New(inputDir string, stabilitySeconds int, onChange func(string)) *Poller {
 	return &Poller{
 		inputDir:         inputDir,
 		stabilitySeconds: stabilitySeconds,
+		onChange:         onChange,
 		pending:          make(map[string]*pendingFile),
 		stop:             make(chan struct{}),
 	}
@@ -151,7 +162,9 @@ func (p *Poller) runFSNotify(ctx context.Context, watcher *fsnotify.Watcher, cb 
 	}
 }
 
-// handleEvent records a filesystem event for debouncing.
+// handleEvent records a filesystem event for debouncing. If the event is a
+// change to a file that has already been enqueued, onChange is fired so the
+// watcher can stop any in-flight encode of that file.
 func (p *Poller) handleEvent(event fsnotify.Event) {
 	if event.Op&fsnotify.Create == 0 && event.Op&fsnotify.Write == 0 && event.Op&fsnotify.Rename == 0 {
 		return
@@ -167,30 +180,47 @@ func (p *Poller) handleEvent(event fsnotify.Event) {
 	if info.IsDir() {
 		return
 	}
-	p.track(path, info.Size(), info.ModTime())
+	if p.track(path, info.Size(), info.ModTime()) {
+		p.mu.Lock()
+		onChange := p.onChange
+		p.mu.Unlock()
+		if onChange != nil {
+			onChange(path)
+		}
+	}
 }
 
 // flushStable checks pending files and calls onCandidate for those whose
-// size and mtime have been stable for the full stability window.
+// size and mtime have been stable for the full stability window and that have
+// not already been enqueued for this stability cycle. This allows a file that
+// changed mid-encode to be re-enqueued once it re-stabilizes.
 func (p *Poller) flushStable(cb func(string)) {
 	if cb == nil {
 		return
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
-
 	now := time.Now()
+	var ready []string
 	for path, pf := range p.pending {
-		if now.Sub(pf.stableAt) >= time.Duration(p.stabilitySeconds)*time.Second {
-			delete(p.pending, path)
-			cb(path)
+		if pf.enqueued {
+			continue
 		}
+		if now.Sub(pf.stableAt) >= time.Duration(p.stabilitySeconds)*time.Second {
+			pf.enqueued = true
+			ready = append(ready, path)
+		}
+	}
+	p.mu.Unlock()
+
+	for _, path := range ready {
+		cb(path)
 	}
 }
 
 // track records or updates a pending file's size/mtime. If the size or mtime
-// changed since the last observation, the stability timer restarts.
-func (p *Poller) track(path string, size int64, modTime time.Time) {
+// changed since the last observation, the stability timer restarts and true is
+// returned (signalling the file changed).
+func (p *Poller) track(path string, size int64, modTime time.Time) (changed bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -201,15 +231,19 @@ func (p *Poller) track(path string, size int64, modTime time.Time) {
 			lastSize: size,
 			lastMod:  modTime,
 			stableAt: time.Now(),
+			enqueued: false,
 		}
-		return
+		return false
 	}
 
 	if existing.lastSize != size || existing.lastMod != modTime {
 		existing.lastSize = size
 		existing.lastMod = modTime
 		existing.stableAt = time.Now()
+		existing.enqueued = false
+		return true
 	}
+	return false
 }
 
 // runPolling falls back to periodically re-scanning the input directory.
@@ -223,13 +257,24 @@ func (p *Poller) runPolling(ctx context.Context, pollInterval time.Duration, cb 
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
+			var changed []string
 			filepath.Walk(p.inputDir, func(path string, info os.FileInfo, err error) error {
 				if err != nil || info.IsDir() || IsIgnored(path) || !isMediaFile(path) {
 					return nil
 				}
-				p.track(path, info.Size(), info.ModTime())
+				if p.track(path, info.Size(), info.ModTime()) {
+					changed = append(changed, path)
+				}
 				return nil
 			})
+			p.mu.Lock()
+			onChange := p.onChange
+			p.mu.Unlock()
+			for _, path := range changed {
+				if onChange != nil {
+					onChange(path)
+				}
+			}
 			p.flushStable(cb)
 		}
 	}
