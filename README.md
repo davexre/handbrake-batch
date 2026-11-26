@@ -89,6 +89,21 @@ keys mirror the env var names; env vars take precedence.
 | `SHUTDOWN_GRACE` | `300` | Seconds to let in-flight encode finish on SIGTERM |
 | `POLL_INTERVAL` | `5s` | Fallback poll interval (fsnotify primary) |
 
+## Sonarr quality upgrades
+
+Sonarr may "upgrade" a file's quality by replacing it with a higher-quality
+encode while handbrake-batch is still transcoding it — potentially after the
+stability window has passed. If the source file changes size or mtime while a
+job is in-flight, the watcher detects the change (fsnotify, with a polling
+fallback), signals the in-flight `hbbatch`/HandBrakeCLI process to stop,
+removes any partial output, and lets the poller re-enqueue the file once it
+re-stabilizes. The restarted job is a fresh encode (attempts reset) against
+the newer file.
+
+This means an in-flight encode is never silently left running against a
+stale file, and a `.failed` sidecar is not written for a cancellation — the
+file is simply re-processed once stable.
+
 ## GPU support
 
 GPU is optional but first-class. Build with `GPU=1` to install VAAPI drivers
