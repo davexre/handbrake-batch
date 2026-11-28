@@ -126,8 +126,13 @@ func (p *Poller) Run(ctx context.Context, onCandidate func(string), pollInterval
 		defer watcher.Close()
 		if err := watcher.Add(p.inputDir); err == nil {
 			log.Printf("watching with fsnotify: dir=%s", p.inputDir)
-			p.runFSNotify(ctx, watcher, cb)
-			return nil
+			// Run fsnotify for low-latency event delivery, with polling as a
+			// concurrent safety net. On Linux (notably Docker overlayfs with
+			// read-only bind mounts) fsnotify can register a watch successfully
+			// yet silently stop delivering inotify events; polling guarantees
+			// new files are still discovered within pollInterval.
+			go p.runFSNotify(ctx, watcher, cb)
+			return p.runPolling(ctx, pollInterval, cb)
 		}
 		log.Printf("fsnotify watch failed, falling back to polling: %v", err)
 	} else {
