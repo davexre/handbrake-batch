@@ -472,7 +472,20 @@ process_file()
 
     base="$(basename "$file")"
     name="${base%.*}"
-    output="$OUTPUT_DIR/${name}.m4v"
+
+    # OUTPUT_FILE is set by the watcher when it wants a specific mirrored
+    # output path (e.g. /output/Show/Season 01/Episode.m4v). Otherwise fall
+    # back to a flat path directly under OUTPUT_DIR.
+    if [[ -n "${OUTPUT_FILE:-}" ]]; then
+        output="$OUTPUT_FILE"
+    else
+        output="$OUTPUT_DIR/${name}.m4v"
+    fi
+
+    # Ensure the output file's parent directory exists (needed for mirrored
+    # directory structures where subdirectories under OUTPUT_DIR may not yet
+    # exist).
+    mkdir -p "$(dirname "$output")"
 
     echo
     echo "============================================================"

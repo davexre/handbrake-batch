@@ -42,8 +42,10 @@ func (e *Encoder) Encode(ctx context.Context, sourcePath, outputPath string) (*R
 		args = append([]string{"-n"}, args...)
 	}
 
+	env := append(e.env, "OUTPUT_FILE="+outputPath)
+
 	cmd := exec.CommandContext(ctx, e.hbbatchPath, args...)
-	cmd.Env = e.env
+	cmd.Env = env
 
 	out, err := cmd.CombinedOutput()
 	result := &Result{
