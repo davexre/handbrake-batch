@@ -249,15 +249,18 @@ func worker(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 			// Move the encoded file from /output/.processing/... to its final
 			// location at /output/... so consumers always see fully-encoded files.
 			if finalInf, ok := inFlight[job.SourcePath]; ok && finalInf.finalOutputPath != "" {
-				if err := os.Rename(job.OutputPath, finalInf.finalOutputPath); err != nil && !os.IsNotExist(err) {
+				// Ensure the destination directory exists
+				if err := os.MkdirAll(filepath.Dir(finalInf.finalOutputPath), 0o755); err != nil {
+					log.Printf("failed to create destination directory: %v", err)
+				} else if err := os.Rename(job.OutputPath, finalInf.finalOutputPath); err != nil {
 					log.Printf("failed to move encoded file from processing to final location: %v", err)
 				} else {
 					log.Printf("moved encoded file to final location: %s -> %s", job.OutputPath, finalInf.finalOutputPath)
-			if cfg.PUID > 0 && cfg.PGID > 0 {
-				if err := os.Chown(finalInf.finalOutputPath, cfg.PUID, cfg.PGID); err != nil {
-					log.Printf("warning: failed to chown final output %s: %v", finalInf.finalOutputPath, err)
-				}
-			}
+					if cfg.PUID > 0 && cfg.PGID > 0 {
+						if err := os.Chown(finalInf.finalOutputPath, cfg.PUID, cfg.PGID); err != nil {
+							log.Printf("warning: failed to chown final output %s: %v", finalInf.finalOutputPath, err)
+						}
+					}
 				}
 			} else {
 				log.Printf("no in-flight info to determine final output path for: %s", job.SourcePath)
