@@ -3,6 +3,8 @@ package encode
 import (
 	"context"
 	"fmt"
+	"log"
+	"os"
 	"os/exec"
 	"strings"
 )
@@ -64,6 +66,12 @@ func (e *Encoder) Encode(ctx context.Context, sourcePath, outputPath string) (*R
 		result.ExitCode = 0
 	}
 
+	// Always log hbbatch's output so we can see what HandBrakeCLI is doing,
+	// even on success (transcodes that finish instantly are suspicious).
+	if len(result.Stderr) > 0 {
+		log.Printf("hbbatch output for %s:\n%s", sourcePath, result.Stderr)
+	}
+
 	switch result.ExitCode {
 	case 0:
 		result.Success = true
@@ -78,6 +86,9 @@ func (e *Encoder) Encode(ctx context.Context, sourcePath, outputPath string) (*R
 }
 
 // EnvFor builds the environment slice for hbbatch from config values.
+// PATH is included so that commands hbbatch invokes (jq, ffprobe, mkdir,
+// dirname, etc.) are found by the shell even though we replace the entire
+// environment.
 func EnvFor(inputDir, outputDir, presetFile, presetName, handBrake, ffProbe string, dryRun bool) []string {
 	env := []string{
 		"INPUT_DIR=" + inputDir,
@@ -86,6 +97,7 @@ func EnvFor(inputDir, outputDir, presetFile, presetName, handBrake, ffProbe stri
 		"PRESET_NAME=" + presetName,
 		"HAND_BRAKE=" + handBrake,
 		"FFPROBE=" + ffProbe,
+		"PATH=" + envOrDefaultPath(),
 	}
 	if dryRun {
 		env = append(env, "DRY_RUN=1")
@@ -93,6 +105,14 @@ func EnvFor(inputDir, outputDir, presetFile, presetName, handBrake, ffProbe stri
 		env = append(env, "DRY_RUN=0")
 	}
 	return env
+}
+
+// envOrDefaultPath returns the current PATH, or a sane default if unset.
+func envOrDefaultPath() string {
+	if p := os.Getenv("PATH"); p != "" {
+		return p
+	}
+	return "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 }
 
 // IsRecoverable reports whether an exit code means the file should be
