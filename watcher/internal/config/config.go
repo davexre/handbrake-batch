@@ -29,6 +29,8 @@ type Config struct {
 	ShutdownGrace  time.Duration
 	PollInterval   time.Duration
 	DebounceMs     int
+	PUID           int
+	PGID           int
 }
 
 var defaults = map[string]string{
@@ -47,6 +49,8 @@ var defaults = map[string]string{
 	"SHUTDOWN_GRACE":   "300",
 	"POLL_INTERVAL":    "5s",
 	"DEBOUNCE_MS":      "500",
+	"PUID":             "1000",
+	"PGID":             "1000",
 }
 
 // envOrDefault returns the environment variable value, or the baked-in
@@ -111,6 +115,8 @@ func Load() (*Config, error) {
 		ShutdownGrace: envDuration("SHUTDOWN_GRACE", 300*time.Second),
 		PollInterval:  envDuration("POLL_INTERVAL", 5*time.Second),
 		DebounceMs:    envInt("DEBOUNCE_MS", 500),
+		PUID:          envInt("PUID", 1000),
+		PGID:          envInt("PGID", 1000),
 	}
 
 	// Apply config.json overrides only for env vars that are not explicitly
@@ -194,6 +200,22 @@ func jsonKeys() []flatOverride {
 				return err
 			}
 			c.DebounceMs = n
+			return nil
+		}},
+		{"PUID", func(c *Config, v string) error {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return err
+			}
+			c.PUID = n
+			return nil
+		}},
+		{"PGID", func(c *Config, v string) error {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return err
+			}
+			c.PGID = n
 			return nil
 		}},
 	}
