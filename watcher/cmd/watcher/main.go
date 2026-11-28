@@ -29,8 +29,10 @@ var (
 // source-file change (e.g. a Sonarr quality upgrade replacing the file while
 // it is being transcoded) can signal it to stop.
 type encodeInFlight struct {
-	cancel context.CancelFunc
-	output string
+	cancel           context.CancelFunc
+	outputPath       string // path where hbbatch is writing (under /output/.processing/)
+	finalOutputPath  string // final destination under /output/ (after successful move)
+	output           string // alias for outputPath for backward compatibility
 }
 
 func main() {
@@ -95,7 +97,15 @@ func main() {
 		go worker(i, q, enc, cfg, workerStop, &wg, inFlight, &inFlightMu)
 	}
 
-	// Heartbeat: touch /output/.heartbeat every 5s for the container healthcheck.
+	// Paths used during encoding.
+	// hbbatch writes to /output/.processing/<mirrored-path> so that the final
+	// /output/<mirrored-path> is only populated after a successful encode.
+	processingDir := filepath.Join(cfg.OutputDir, ".processing")
+	
+	// Ensure the processing directory exists (create it if absent).
+	if err := os.MkdirAll(processingDir, 0o755); err != nil {
+		log.Printf("warning: failed to create processing dir %s: %v", processingDir, err)
+	}
 	heartbeatPath := filepath.Join(cfg.OutputDir, ".heartbeat")
 	go func() {
 		ticker := time.NewTicker(5 * time.Second)
@@ -120,8 +130,11 @@ func main() {
 			if err != nil {
 				rel = path
 			}
-			outPath := filepath.Join(cfg.OutputDir, strings.TrimSuffix(rel, filepath.Ext(rel))+".m4v")
-			q.Enqueue(path, outPath, rel, false)
+			// Output lands under /output/.processing/... during encoding,
+			// then gets atomically moved to its final /output/<path> location
+			// after a successful encode.
+			processingPath := filepath.Join(processingDir, strings.TrimSuffix(rel, filepath.Ext(rel))+".m4v")
+			q.Enqueue(path, processingPath, rel, false)
 		}, cfg.PollInterval)
 	}()
 
@@ -173,9 +186,20 @@ func worker(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 		// block the worker forever during graceful shutdown.
 		jobCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownGrace)
 
+		// Final output path (under /output/<mirrored-path>), derived from the
+		// job's relative path. The encoding writes to /output/.processing/...
+		// first, then gets moved here on success.
+		finalOutputPath := filepath.Join(cfg.OutputDir, strings.TrimSuffix(job.RelativePath, filepath.Ext(job.RelativePath))+".m4v")
+
 		// Register this encode so a source-file change can signal it to stop.
+		// outputPath is where hbbatch writes (under /output/.processing/),
+		// finalOutputPath is the destination /output/<mirrored-path> after a successful encode.
 		inFlightMu.Lock()
-		inFlight[job.SourcePath] = &encodeInFlight{cancel: cancel, output: job.OutputPath}
+		inFlight[job.SourcePath] = &encodeInFlight{
+			cancel:         cancel,
+			outputPath:     job.OutputPath,
+			finalOutputPath: finalOutputPath,
+		}
 		inFlightMu.Unlock()
 		defer func() {
 			inFlightMu.Lock()
@@ -188,12 +212,16 @@ func worker(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 
 		// If the context was cancelled, the source file changed mid-encode
 		// (e.g. a Sonarr quality upgrade). HandBrake/hbbatch was signalled to
-		// stop. Remove any partial output so the re-enqueued job won't skip
-		// it, then return to the loop — the poller re-enqueues the file once
-		// it re-stabilizes (fresh job, attempts reset).
+		// stop. Remove any partial output from the processing directory so the
+		// re-enqueued job won't skip it, then return to the loop — the poller
+		// re-enqueues the file once it re-stabilizes (fresh job, attempts reset).
 		if jobCtx.Err() == context.Canceled {
 			if job.OutputPath != "" {
-				os.Remove(job.OutputPath)
+				os.Remove(job.OutputPath) // removes /output/.processing/...
+			}
+			// Also remove any partial final output if it exists from a prior run
+			if inf, ok := inFlight[job.SourcePath]; ok && inf.finalOutputPath != "" {
+				os.Remove(inf.finalOutputPath)
 			}
 			log.Printf("encode cancelled due to source file change; will re-process once stable: worker=%d file=%s", id, job.SourcePath)
 			continue
@@ -209,14 +237,35 @@ func worker(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 		case result.Success:
 			q.MarkDone(job.SourcePath)
 			state.Remove(state.SidecarPath(job.OutputPath))
+			// Move the encoded file from /output/.processing/... to its final
+			// location at /output/... so consumers always see fully-encoded files.
+			if finalInf, ok := inFlight[job.SourcePath]; ok && finalInf.finalOutputPath != "" {
+				if err := os.Rename(job.OutputPath, finalInf.finalOutputPath); err != nil && !os.IsNotExist(err) {
+					log.Printf("failed to move encoded file from processing to final location: %v", err)
+				} else {
+					log.Printf("moved encoded file to final location: %s -> %s", job.OutputPath, finalInf.finalOutputPath)
+				}
+			} else {
+				log.Printf("no in-flight info to determine final output path for: %s", job.SourcePath)
+			}
 			log.Printf("encode complete: worker=%d file=%s output=%s", id, job.SourcePath, job.OutputPath)
 
 		case result.Skip:
 			q.MarkDone(job.SourcePath)
+			// Output already exists at final location; remove the partial
+			// processing file so it doesn't linger.
+			if err := os.Remove(job.OutputPath); err != nil && !os.IsNotExist(err) {
+				log.Printf("failed to remove partial processing file: %v", err)
+			}
 			log.Printf("skip (output exists): worker=%d file=%s", id, job.SourcePath)
 
 		default:
 			q.MarkFailed(job.SourcePath, result.Stderr, cfg.MaxAttempts)
+			// Remove the partial processing file so the job can be retried
+			// without the old file interfering.
+			if err := os.Remove(job.OutputPath); err != nil && !os.IsNotExist(err) {
+				log.Printf("failed to remove partial processing file: %v", err)
+			}
 			log.Printf("encode failed: worker=%d file=%s attempt=%d max=%d err=%s",
 				id, job.SourcePath, job.Attempts+1, cfg.MaxAttempts, result.FormatError(job.SourcePath))
 
