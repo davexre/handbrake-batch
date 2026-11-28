@@ -688,6 +688,13 @@ process_file()
 
     echo
     echo "Encoding..."
+    echo "HandBrakeCLI command: ${cmd[*]}"
+
+    if [[ ! -f "$file" ]]; then
+        echo "ERROR: Input file does not exist or is not a regular file:"
+        echo "  $file"
+        return 1
+    fi
 
     if "${cmd[@]}" </dev/null; then
         echo
