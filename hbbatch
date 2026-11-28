@@ -702,10 +702,6 @@ process_file()
     if "${cmd[@]}" </dev/null; then
         echo
         echo "SUCCESS: $base"
-        # Set ownership on the output file so it matches the indicated user/group
-        if [[ "$PUID" != "$(id -u)" || "$PGID" != "$(id -g)" ]]; then
-            chown "$PUID":"$PGID" "$output"
-        fi
         echo "  -> $output"
         return 0
     else

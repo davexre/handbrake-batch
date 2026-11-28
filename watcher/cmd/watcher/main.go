@@ -105,10 +105,6 @@ func main() {
 	// Ensure the processing directory exists (create it if absent).
 	if err := os.MkdirAll(processingDir, 0o755); err != nil {
 		log.Printf("warning: failed to create processing dir %s: %v", processingDir, err)
-	} else if cfg.PUID > 0 && cfg.PGID > 0 {
-		if err := os.Chown(processingDir, cfg.PUID, cfg.PGID); err != nil {
-			log.Printf("warning: failed to chown processing dir %s: %v", processingDir, err)
-		}
 	}
 	heartbeatPath := filepath.Join(cfg.OutputDir, ".heartbeat")
 	go func() {
@@ -121,9 +117,6 @@ func main() {
 			case <-ticker.C:
 				os.WriteFile(heartbeatPath, []byte(time.Now().Format(time.RFC3339)), 0o644)
 			if cfg.PUID > 0 && cfg.PGID > 0 {
-				if err := os.Chown(heartbeatPath, cfg.PUID, cfg.PGID); err != nil {
-					log.Printf("warning: failed to chown heartbeat: %v", err)
-				}
 			}
 			}
 		}
@@ -257,14 +250,9 @@ func worker(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 				} else {
 					log.Printf("moved encoded file to final location: %s -> %s", job.OutputPath, finalInf.finalOutputPath)
 					if cfg.PUID > 0 && cfg.PGID > 0 {
-						if err := os.Chown(finalInf.finalOutputPath, cfg.PUID, cfg.PGID); err != nil {
-							log.Printf("warning: failed to chown final output %s: %v", finalInf.finalOutputPath, err)
 						}
 					}
 				}
-			} else {
-				log.Printf("no in-flight info to determine final output path for: %s", job.SourcePath)
-			}
 			log.Printf("encode complete: worker=%d file=%s output=%s", id, job.SourcePath, job.OutputPath)
 
 		case result.Skip:
