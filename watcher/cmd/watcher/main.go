@@ -57,7 +57,7 @@ func main() {
 	defer stop()
 
 	q := queue.NewQueue()
-	enc := encode.NewEncoder(cfg.HandBrake, encode.EnvFor(
+	enc := encode.NewEncoder(cfg.HBBatch, encode.EnvFor(
 		cfg.InputDir, cfg.OutputDir, cfg.PresetFile, cfg.PresetName,
 		cfg.HandBrake, cfg.FFProbe, cfg.DryRun,
 	), cfg.DryRun)

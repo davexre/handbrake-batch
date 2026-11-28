@@ -20,6 +20,7 @@ type Config struct {
 	PresetFile     string
 	PresetName     string
 	HandBrake      string
+	HBBatch        string // path to hbbatch transcoder script
 	FFProbe        string
 	DryRun         bool
 	MaxJobs        int
@@ -37,6 +38,7 @@ var defaults = map[string]string{
 	"PRESET_FILE":      "/config/preset.json",
 	"PRESET_NAME":      "ReBurn for HB (linux) 1.x v1.0",
 	"HAND_BRAKE":       "/usr/local/bin/HandBrakeCLI",
+	"HBBATCH":          "/usr/local/bin/hbbatch",
 	"FFPROBE":          "/usr/bin/ffprobe",
 	"DRY_RUN":          "0",
 	"MAX_JOBS":         "1",
@@ -100,6 +102,7 @@ func Load() (*Config, error) {
 		PresetFile:    envOrDefault("PRESET_FILE"),
 		PresetName:    envOrDefault("PRESET_NAME"),
 		HandBrake:     envOrDefault("HAND_BRAKE"),
+		HBBatch:       envOrDefault("HBBATCH"),
 		FFProbe:       envOrDefault("FFPROBE"),
 		DryRun:        envBool("DRY_RUN"),
 		MaxJobs:       envInt("MAX_JOBS", 1),
@@ -138,6 +141,7 @@ func jsonKeys() []flatOverride {
 		{"PRESET_FILE", func(c *Config, v string) error { c.PresetFile = v; return nil }},
 		{"PRESET_NAME", func(c *Config, v string) error { c.PresetName = v; return nil }},
 		{"HAND_BRAKE", func(c *Config, v string) error { c.HandBrake = v; return nil }},
+		{"HBBATCH", func(c *Config, v string) error { c.HBBatch = v; return nil }},
 		{"FFPROBE", func(c *Config, v string) error { c.FFProbe = v; return nil }},
 		{"DRY_RUN", func(c *Config, v string) error {
 			c.DryRun = strings.ToLower(strings.TrimSpace(v)) == "1" ||
