@@ -69,6 +69,14 @@ func (e *Encoder) Encode(ctx context.Context, sourcePath, outputPath string) (*R
 		log.Printf("DEBUG: hbbatch process exited cleanly (exit code 0)")
 	}
 
+	// If HandBrakeCLI exited non-zero (including -1 signal termination) but the
+	// encode succeeded internally (libhb: work result = 0), mask the exit code to 0
+	// so the watcher's exit code contract (0=success, 1=skip, 2+=hard failure) works correctly.
+	if result.ExitCode != 0 && strings.Contains(string(out), "libhb: work result = 0") {
+		result.ExitCode = 0
+		log.Printf("DEBUG: Masked non-zero exit code %d to 0 due to libhb: work result = 0", result.ExitCode)
+	}
+
 	// Always log hbbatch's output so we can see what HandBrakeCLI is doing,
 	// even on success (transcodes that finish instantly are suspicious).
 	if len(result.Stderr) > 0 {
