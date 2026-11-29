@@ -58,12 +58,15 @@ func (e *Encoder) Encode(ctx context.Context, sourcePath, outputPath string) (*R
 	if err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
 			result.ExitCode = exitErr.ExitCode()
+			log.Printf("DEBUG: hbbatch process exited with code %d (stderr: %q)", result.ExitCode, string(out))
 		} else {
 			result.ExitCode = -1
 			result.Stderr = fmt.Sprintf("hbbatch invocation error: %v\n%s", err, result.Stderr)
+			log.Printf("DEBUG: hbbatch invocation error: %v", err)
 		}
 	} else {
 		result.ExitCode = 0
+		log.Printf("DEBUG: hbbatch process exited cleanly (exit code 0)")
 	}
 
 	// Always log hbbatch's output so we can see what HandBrakeCLI is doing,
@@ -118,6 +121,7 @@ func envOrDefaultPath() string {
 // IsRecoverable reports whether an exit code means the file should be
 // retried later rather than abandoned.
 func IsRecoverable(exitCode int) bool {
+	log.Printf("DEBUG IsRecoverable: exitCode=%d", exitCode)
 	return exitCode == 1 || exitCode == -1
 }
 
@@ -130,6 +134,7 @@ func (r *Result) FormatError(sourcePath string) string {
 		return fmt.Sprintf("success: %s", sourcePath)
 	}
 	trimmed := strings.TrimSpace(r.Stderr)
+	log.Printf("DEBUG FormatError: trimmed=%q rawStderr=%q", trimmed, r.Stderr)
 	if trimmed == "" {
 		trimmed = fmt.Sprintf("exit code %d", r.ExitCode)
 	}

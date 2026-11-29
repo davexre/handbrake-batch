@@ -235,6 +235,8 @@ func worker(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 			continue
 		}
 
+		log.Printf("DEBUG worker=%d file=%s: result.Success=%v result.Skip=%v", id, job.SourcePath, result.Success, result.Skip)
+
 		switch {
 		case result.Success:
 			q.MarkDone(job.SourcePath)
