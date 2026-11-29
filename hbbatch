@@ -30,6 +30,10 @@
 
 set -uo pipefail
 
+# Ensure group write permission on created directories and files.
+# This prevents "permission denied" errors when the process group lacks write access.
+umask 002
+
 # --------------------------------------------------------------------
 # Configuration
 # --------------------------------------------------------------------
