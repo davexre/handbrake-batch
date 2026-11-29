@@ -703,7 +703,7 @@ process_file()
         return 1
     fi
 
-    if "${cmd[@]}" </dev/null; then
+    if "${cmd[@]}"; then
         echo
         echo "SUCCESS: $base"
         echo "  -> $output"
