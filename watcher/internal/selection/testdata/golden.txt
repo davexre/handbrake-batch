@@ -1,0 +1,30 @@
+case 01_english_audio_forced_disposition
+audio=1|eng|English audio track
+subtitle=forced|2|eng|English Signs & Songs
+case 02_english_audio_forced_title
+audio=1|en|English audio track
+subtitle=forced|1|en|English (Forced Commentary)
+case 03_english_audio_scan
+audio=1|eng|English audio track
+subtitle=scan
+case 04_nonenglish_audio_englishsubs
+audio=1|ger|WARNING_NO_ENGLISH|First audio track is explicitly non-English
+subtitle=english|2|eng|English Full
+case 05_nonenglish_audio_forcedonly
+audio=1|ger|WARNING_NO_ENGLISH|First audio track is explicitly non-English
+subtitle=scan
+case 06_und_audio_scan
+audio=1|und|WARNING_NO_ENGLISH|First audio track has no language
+subtitle=scan
+case 07_no_audio
+audio=NO_AUDIO
+subtitle=-
+case 08_language_matrix
+audio=2|EN|English audio track
+subtitle=forced|1|ENG|Signs
+case 09_language_arms
+audio=1|british english|English audio track
+subtitle=forced|2|English SDH|SDH
+case 10_empty_language_string
+audio=1|und|WARNING_NO_ENGLISH|First audio track has no language
+subtitle=english|1|eng|

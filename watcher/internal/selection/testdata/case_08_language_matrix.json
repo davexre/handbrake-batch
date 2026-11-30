@@ -1,0 +1,21 @@
+{
+  "streams": [
+    {"index": 0, "codec_name": "h264", "codec_type": "video",
+     "disposition": {"default": 1, "forced": 0}},
+    {"index": 1, "codec_name": "ac3", "codec_type": "audio",
+     "disposition": {"default": 1, "forced": 0},
+     "tags": {"language": "jpn"}},
+    {"index": 2, "codec_name": "ac3", "codec_type": "audio",
+     "disposition": {"default": 0, "forced": 0},
+     "tags": {"language": "EN"}},
+    {"index": 3, "codec_name": "eac3", "codec_type": "audio",
+     "disposition": {"default": 0, "forced": 0},
+     "tags": {"language": "English (US)"}},
+    {"index": 4, "codec_name": "subrip", "codec_type": "subtitle",
+     "disposition": {"default": 0, "forced": 1},
+     "tags": {"LANGUAGE": "ENG", "title": "Signs"}},
+    {"index": 5, "codec_name": "subrip", "codec_type": "subtitle",
+     "disposition": {"default": 0, "forced": 0},
+     "tags": {"language": "british", "title": "Alt"}}
+  ]
+}
