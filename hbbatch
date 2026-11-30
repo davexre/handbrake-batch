@@ -26,6 +26,21 @@
 # The supplied HandBrake preset controls all video/audio encoding
 # parameters. This script overrides only track selection/subtitle
 # behavior as necessary.
+#
+# Exit codes (single-file mode; this is the per-file contract the
+# watcher relies on):
+#   0  = success (output written)
+#   1  = skipped (recoverable: probe failure, no audio, etc.)
+#   2+ = hard encode failure (HandBrakeCLI's own exit code)
+#
+# Directory mode exits 0 if every file succeeded or was skipped,
+# 1 if any file failed.
+#
+# HandBrakeCLI's output is captured (not streamed) so the internal
+# work result can be inspected. Its progress stream is a flood of
+# carriage-return-separated "Encoding: task N of M, X %" updates, so
+# on failure only a bounded, progress-stripped excerpt is printed.
+# DEBUG_LOGGING=1 widens the excerpt.
 # --------------------------------------------------------------------
 
 set -uo pipefail
@@ -46,10 +61,11 @@ PRESET_NAME="${PRESET_NAME:-ReBurn for HB (linux) 1.x v1.0}"
 
 OUTPUT_DIR="${OUTPUT_DIR:-/output}"
 
+# Respect the DRY_RUN environment variable (the watcher sets it).
+DRY_RUN="${DRY_RUN:-0}"
+
 PUID="${PUID:-$(id -u)}"
 PGID="${PGID:-$(id -g)}"
-
-DRY_RUN=0
 
 # --------------------------------------------------------------------
 # Usage
@@ -76,8 +92,11 @@ Options:
 Environment overrides:
     PRESET_FILE      HandBrake preset JSON file
     OUTPUT_DIR       Output directory
+    OUTPUT_FILE      Explicit output file path (set by the watcher)
     HAND_BRAKE       HandBrakeCLI executable
     FFPROBE          ffprobe executable
+    DRY_RUN          1 = show commands, don't encode
+    DEBUG_LOGGING    1 = wider HandBrake log excerpt on failure
 
 Examples:
 
@@ -285,6 +304,56 @@ is_forced_subtitle()
     fi
 
     return 1
+}
+
+# --------------------------------------------------------------------
+# HandBrake log helpers
+#
+# HandBrakeCLI's progress output is a flood of carriage-return
+# separated "Encoding: task N of M, X %" updates. The encode output is
+# captured (not streamed) so the internal work result can be checked,
+# and these helpers reduce it to bounded, progress-stripped excerpts
+# so a single run gives every needed clue without flooding the
+# container logs.
+# --------------------------------------------------------------------
+
+# hb_flatten_log converts HandBrake's \r progress frames into
+# ordinary lines.
+hb_flatten_log()
+{
+    printf '%s' "$1" | tr '\r' '\n'
+}
+
+# hb_work_result_line prints the final "libhb: work result = N" line,
+# the authoritative internal success indicator.
+hb_work_result_line()
+{
+    hb_flatten_log "$1" | grep -F 'libhb: work result =' | tail -n 1
+}
+
+# hb_last_progress prints the last observed progress update, so a
+# killed or failed encode shows how far it got.
+hb_last_progress()
+{
+    hb_flatten_log "$1" | grep -F 'Encoding: task' | tail -n 1
+}
+
+# hb_log_excerpt prints a bounded, progress-stripped excerpt of the
+# captured log: error lines and the encode summary survive, the
+# repetitive "% done" stream does not. DEBUG_LOGGING=1 widens it.
+hb_log_excerpt()
+{
+    local log="$1"
+    local lines=30
+
+    case "${DEBUG_LOGGING:-0}" in
+        1|true|yes|on) lines=80 ;;
+    esac
+
+    hb_flatten_log "$log" |
+        grep -v -F 'Encoding: task' |
+        sed '/^[[:space:]]*$/d' |
+        tail -n "$lines"
 }
 
 # --------------------------------------------------------------------
@@ -703,18 +772,35 @@ process_file()
         return 1
     fi
 
-    # Run HandBrakeCLI and capture output so we can check the internal
-    # work result. HandBrakeCLI may exit non-zero (e.g. exit code 2:
-    # HB_ERROR_WRONG_INPUT) even when the encode succeeds internally
-    # (libhb: work result = 0).
-    set +e
-    output=$("${cmd[@]}" 2>&1)
-    exit_code=$?
-    set -e
+    # Run HandBrakeCLI and capture its combined output so we can check
+    # the internal work result. HandBrakeCLI may exit non-zero (e.g.
+    # exit code 2: HB_ERROR_WRONG_INPUT) even when the encode succeeds
+    # internally (libhb: work result = 0).
+    #
+    # The captured log is NOT echoed in full: HandBrake's progress
+    # output (\r-separated "Encoding: ... %" updates) would flood the
+    # container logs. On failure a bounded, progress-stripped excerpt
+    # is printed instead. Errexit state is saved/restored rather than
+    # blindly turned on (this script deliberately runs without -e).
+    local encode_log
+    local exit_code
+    local work_result
+    local errexit_was_on=0
+    [[ $- == *e* ]] && errexit_was_on=1
 
-    # If HandBrakeCLI exited non-zero but the encode succeeded internally
-    # (work result = 0), mask the exit code so the caller treats it as success.
-    if [[ "$exit_code" -ne 0 && "$output" == *"libhb: work result = 0"* ]]; then
+    set +e
+    encode_log=$("${cmd[@]}" 2>&1)
+    exit_code=$?
+    [[ "$errexit_was_on" -eq 1 ]] && set -e
+
+    work_result="$(hb_work_result_line "$encode_log")"
+
+    # If HandBrakeCLI exited non-zero but the encode succeeded
+    # internally (work result = 0), mask the exit code so the caller
+    # treats it as success.
+    if [[ "$exit_code" -ne 0 && "$work_result" == *"work result = 0"* ]]; then
+        echo "NOTE: HandBrakeCLI exited $exit_code but reported work result = 0;"
+        echo "      treating the encode as successful."
         exit_code=0
     fi
 
@@ -722,26 +808,28 @@ process_file()
         echo
         echo "SUCCESS: $base"
         echo "  -> $output"
+        echo "  ${work_result:-libhb: work result = 0 (line not found)}"
         return 0
-    else
-        echo
-        echo "ERROR: HandBrake failed for:"
-        echo "  $base"
-        echo "Exit code: $exit_code"
-
-        if [[ "$exit_code" -ne 0 ]]; then
-            # Only remove output if the encode truly failed internally.
-            # If work result = 0 was detected above, exit_code is 0 and we
-            # won't reach this branch.
-            if [[ -f "$output" ]]; then
-                echo "Removing incomplete output:"
-                echo "  $output"
-                rm -f -- "$output"
-            fi
-        fi
-
-        return "$exit_code"
     fi
+
+    echo
+    echo "ERROR: HandBrake failed for:"
+    echo "  $base"
+    echo "HandBrakeCLI exit code : $exit_code"
+    echo "libhb work result      : ${work_result:-<not printed>}"
+    echo "Last progress          : $(hb_last_progress "$encode_log" || echo '<none>')"
+
+    if [[ -f "$output" ]]; then
+        echo "Removing incomplete output:"
+        echo "  $output"
+        rm -f -- "$output"
+    fi
+
+    echo "---- HandBrake log excerpt (progress lines removed) ----"
+    hb_log_excerpt "$encode_log" | sed 's/^/  /'
+    echo "--------------------------------------------------------"
+
+    return "$exit_code"
 }
 
 # --------------------------------------------------------------------
@@ -805,18 +893,28 @@ processed=0
 skipped=0
 failed=0
 
+# Track the single-file result for exit-code passthrough. The watcher
+# invokes this script with exactly one file and relies on the
+# per-file contract: 0 = success, 1 = skip, 2+ = hard failure.
+single_file=0
+if [[ -f "$INPUT_PATH" ]]; then
+    single_file=1
+fi
+
+last_rc=0
+
 for file in "${FILES[@]}"; do
-    ((processed++))
+    processed=$((processed + 1))
 
     if process_file "$file"; then
-        :
+        last_rc=0
     else
-        rc=$?
+        last_rc=$?
 
-        if [[ "$rc" -eq 1 ]]; then
-            ((skipped++))
+        if [[ "$last_rc" -eq 1 ]]; then
+            skipped=$((skipped + 1))
         else
-            ((failed++))
+            failed=$((failed + 1))
         fi
     fi
 done
@@ -837,6 +935,12 @@ echo "Failures    : $failed"
 if [[ "$DRY_RUN" -eq 1 ]]; then
     echo
     echo "This was a DRY RUN. No files were encoded."
+fi
+
+# Single-file mode: pass the per-file result through directly so the
+# watcher can distinguish success (0) / skip (1) / hard failure (2+).
+if [[ "$single_file" -eq 1 ]]; then
+    exit "$last_rc"
 fi
 
 if [[ "$failed" -ne 0 ]]; then
