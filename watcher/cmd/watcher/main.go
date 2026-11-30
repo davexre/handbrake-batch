@@ -103,7 +103,8 @@ func main() {
 	processingDir := filepath.Join(cfg.OutputDir, ".processing")
 	
 	// Ensure the processing directory exists (create it if absent).
-	if err := os.MkdirAll(processingDir, 0o755); err != nil {
+	// Use 0o775 to ensure group write permission, matching the umask 002 set in hbbatch.sh.
+	if err := os.MkdirAll(processingDir, 0o775); err != nil {
 		log.Printf("warning: failed to create processing dir %s: %v", processingDir, err)
 	}
 	heartbeatPath := filepath.Join(cfg.OutputDir, ".heartbeat")
@@ -245,7 +246,8 @@ func worker(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 			// location at /output/... so consumers always see fully-encoded files.
 			if finalInf, ok := inFlight[job.SourcePath]; ok && finalInf.finalOutputPath != "" {
 				// Ensure the destination directory exists
-				if err := os.MkdirAll(filepath.Dir(finalInf.finalOutputPath), 0o755); err != nil {
+				// Use 0o775 to ensure group write permission, matching the umask 002 set in hbbatch.sh.
+				if err := os.MkdirAll(filepath.Dir(finalInf.finalOutputPath), 0o775); err != nil {
 					log.Printf("failed to create destination directory: %v", err)
 				} else if err := os.Rename(job.OutputPath, finalInf.finalOutputPath); err != nil {
 					log.Printf("failed to move encoded file from processing to final location: %v", err)
