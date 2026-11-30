@@ -30,15 +30,15 @@ type Job struct {
 // Queue is a thread-safe set of ready jobs. It dedupes by source path and
 // tracks parked jobs separately so they are not dequeued until re-armed.
 type Queue struct {
-	mu        sync.Mutex
-	ready     map[string]*Job // keyed by source path
-	parked    map[string]*Job // keyed by source path
-	nextID    int64
+	mu     sync.Mutex
+	ready  map[string]*Job // keyed by source path
+	parked map[string]*Job // keyed by source path
+	nextID int64
 }
 
 func NewQueue() *Queue {
 	return &Queue{
-		ready: make(map[string]*Job),
+		ready:  make(map[string]*Job),
 		parked: make(map[string]*Job),
 	}
 }

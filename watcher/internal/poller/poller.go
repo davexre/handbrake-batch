@@ -55,7 +55,7 @@ type Poller struct {
 	mu               sync.Mutex
 	pending          map[string]*pendingFile // keyed by path
 	stop             chan struct{}
-	debug            bool                    // debug logging enabled via DEBUG_LOGGING env var
+	debug            bool // debug logging enabled via DEBUG_LOGGING env var
 }
 
 // debugEnabled reports whether DEBUG_LOGGING is set to a truthy value.
