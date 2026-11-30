@@ -39,8 +39,12 @@ services:
     #    devices:
     #  - /dev/dri:/dev/dri
     healthcheck:
-      # The watcher touches /output/.heartbeat each loop iteration.
-      test: ["CMD", "test", "-f", "/output/.heartbeat"]
+      # The poller's loop refreshes /output/.heartbeat every POLL_INTERVAL (5s
+      # by default). Healthy only while the heartbeat is fresh: find exits
+      # non-zero once the file is older than 2 minutes, so a stalled watcher
+      # loop goes unhealthy even though the process (and the file) still exist.
+      # Keep the -mmin window comfortably above POLL_INTERVAL.
+      test: ["CMD", "find", "/output/.heartbeat", "-mmin", "-2"]
       interval: 30s
       timeout: 10s
       retries: 3

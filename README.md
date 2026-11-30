@@ -169,8 +169,11 @@ services:
     devices:
       - /dev/dri:/dev/dri
     healthcheck:
-      # The watcher touches /output/.heartbeat each loop iteration.
-      test: ["CMD", "test", "-f", "/output/.heartbeat"]
+      # The poller's loop refreshes /output/.heartbeat every POLL_INTERVAL
+      # (5s by default); find exits non-zero once it is older than 2 minutes,
+      # so a stalled watcher goes unhealthy even though the file still exists.
+      # Keep the -mmin window comfortably above POLL_INTERVAL.
+      test: ["CMD", "find", "/output/.heartbeat", "-mmin", "-2"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -239,8 +242,7 @@ No `Makefile` in v1 — `docker compose` is the primary interface.
 
 ## Roadmap (out of v1)
 
-- Web UI / HTTP API
+- Web UI / HTTP API (incl. queue dashboard and basic metrics)
 - Plex / Jellyfin library rescan notifications
 - Metadata lookup or automatic file renaming
 - Per-content-type preset routing
-- Queue dashboard / metrics

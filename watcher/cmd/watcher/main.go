@@ -29,7 +29,7 @@ var (
 // changes: the startup log line shows it, so `docker compose logs` always
 // reveals which code the container is actually running (the image is only
 // refreshed on an explicit `docker compose build` / `up --build`).
-const buildVersion = "2026-11-30-encode-timeout-fix"
+const buildVersion = "2026-11-30-heartbeat-loop-touch"
 
 // encodeInFlight tracks an encode currently running in a worker so that a
 // source-file change (e.g. a Sonarr quality upgrade replacing the file while
@@ -113,22 +113,18 @@ func main() {
 		log.Printf("warning: failed to create processing dir %s: %v", processingDir, err)
 	}
 	heartbeatPath := filepath.Join(cfg.OutputDir, ".heartbeat")
-	go func() {
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				os.WriteFile(heartbeatPath, []byte(time.Now().Format(time.RFC3339)), 0o644)
-			}
+	// The heartbeat is refreshed by the poller's polling loop each iteration
+	// (see poller.Run), so its freshness proves the discovery pipeline is
+	// alive — the docker healthcheck fails if it goes stale.
+	touchHeartbeat := func() {
+		if err := os.WriteFile(heartbeatPath, []byte(time.Now().Format(time.RFC3339)), 0o644); err != nil {
+			log.Printf("warning: failed to write heartbeat: %v", err)
 		}
-	}()
+	}
 
 	// Run the poller. It calls onCandidate for each stable file, which
 	// enqueues a job into the shared queue for the worker pool.
-	p := poller.New(cfg.InputDir, cfg.StabilitySec, onChange)
+	p := poller.New(cfg.InputDir, cfg.StabilitySec, onChange, touchHeartbeat)
 	pollerDone := make(chan error, 1)
 	go func() {
 		pollerDone <- p.Run(ctx, func(path string) {
