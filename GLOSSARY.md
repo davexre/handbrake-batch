@@ -17,7 +17,7 @@ HandBrake's automatic subtitle scan that burns forced subtitles for detected for
 _Avoid_: FAS, scan
 
 **Skip**:
-A file whose output already exists; counted as processed but not re-encoded.
+A discovered file whose final output exists and whose journal entry shows the source unchanged since it was encoded; counted as processed but not re-encoded.
 _Avoid_: completed, done (those imply success, not just existence)
 
 **Sidecar**:
@@ -29,7 +29,7 @@ The period a file's size and mtime must be unchanged before it is enqueued.
 _Avoid_: settle time, ready check
 
 **Atomic publish**:
-Encode to `<output>/.inprogress/…` then `mv` into the final path so consumers never see a partial file.
+Encode to `<output>/.processing/…` then `mv` into the final path so consumers never see a partial file.
 _Avoid_: temp rename, publish
 
 **Input / Output**:
@@ -41,7 +41,7 @@ A single input file tracked through the watcher's queue, from discovery to encod
 _Avoid_: task, item, unit
 
 **Worker**:
-A goroutine that runs `hbbatch` for one job at a time; `MAX_JOBS` bounds the concurrency.
+A goroutine that encodes one job at a time; `MAX_JOBS` bounds the concurrency.
 _Avoid_: process, handler
 
 **Parked**:
@@ -55,6 +55,34 @@ _Avoid_: reset, retry
 **Heartbeat**:
 A file touched each watcher loop iteration; its mtime drives the container healthcheck.
 _Avoid_: health ping, keepalive
+
+**Pause**:
+A queue command: workers finish in-flight encodes, then start nothing new until resumed. Not remembered across restarts.
+_Avoid_: halt, suspend, stop
+
+**Cancel (operator)**:
+Stopping an in-flight encode by command from the API or UI; the job becomes Parked with attempts preserved, re-armable by UI action or source change.
+_Avoid_: abort, kill
+
+**Source-change cancel**:
+The automatic stopping of an in-flight encode when its source file changes (e.g. a Sonarr quality upgrade); the file is re-encoded once it re-stabilizes, with attempts reset.
+_Avoid_: upgrade cancel, interrupt
+
+**Journal**:
+The persisted record of completed jobs; the basis for re-encoding a previously completed file and for skipping unchanged sources whose output exists.
+_Avoid_: history, log
+
+**Witnessed completion**:
+A journal entry written after this watcher completed the encode itself.
+_Avoid_: confirmed, done
+
+**Inferred completion**:
+A journal entry written because the output exists but this watcher never encoded it; becomes a witnessed completion on its next encode.
+_Avoid_: assumed, guessed, seems-encoded
+
+**Re-encode**:
+Re-enqueue a previously completed job by operator command, producing a fresh encode that replaces the existing output; requires the source file to still exist.
+_Avoid_: re-run, redo, retry (retry is for failed jobs)
 
 **Preset**:
 The HandBrakeCLI preset JSON file, mounted at `/config`, which controls all encoding parameters.
