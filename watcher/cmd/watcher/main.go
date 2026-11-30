@@ -25,6 +25,12 @@ var (
 	dryRun    = flag.Bool("dry-run", false, "show commands without encoding")
 )
 
+// buildVersion identifies the watcher build. Bump it alongside behavior
+// changes: the startup log line shows it, so `docker compose logs` always
+// reveals which code the container is actually running (the image is only
+// refreshed on an explicit `docker compose build` / `up --build`).
+const buildVersion = "2026-11-30-encode-timeout-fix"
+
 // encodeInFlight tracks an encode currently running in a worker so that a
 // source-file change (e.g. a Sonarr quality upgrade replacing the file while
 // it is being transcoded) can signal it to stop.
@@ -51,8 +57,8 @@ func main() {
 		cfg.DryRun = true
 	}
 
-	log.Printf("starting handbrake-batch watcher: input=%s output=%s preset=%s max_jobs=%d stability_sec=%d max_attempts=%d",
-		cfg.InputDir, cfg.OutputDir, cfg.PresetFile, cfg.MaxJobs, cfg.StabilitySec, cfg.MaxAttempts)
+	log.Printf("starting handbrake-batch watcher: build=%s input=%s output=%s preset=%s max_jobs=%d stability_sec=%d max_attempts=%d",
+		buildVersion, cfg.InputDir, cfg.OutputDir, cfg.PresetFile, cfg.MaxJobs, cfg.StabilitySec, cfg.MaxAttempts)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
