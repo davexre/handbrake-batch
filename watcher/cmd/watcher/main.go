@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
@@ -29,15 +30,17 @@ var (
 // changes: the startup log line shows it, so `docker compose logs` always
 // reveals which code the container is actually running (the image is only
 // refreshed on an explicit `docker compose build` / `up --build`).
-const buildVersion = "2026-11-30-heartbeat-loop-touch"
+const buildVersion = "2026-11-30-absorb-hbbatch"
 
 // encodeInFlight tracks an encode currently running in a worker so that a
 // source-file change (e.g. a Sonarr quality upgrade replacing the file while
-// it is being transcoded) can signal it to stop.
+// it is being transcoded) can signal it to stop. progress is the latest live
+// percentage reported by HandBrakeCLI's stream.
 type encodeInFlight struct {
 	cancel          context.CancelFunc
-	outputPath      string // path where hbbatch is writing (under /output/.processing/)
+	outputPath      string // path where HandBrakeCLI is writing (under /output/.processing/)
 	finalOutputPath string // final destination under /output/ (after successful move)
+	progress        float64
 }
 
 func main() {
@@ -60,14 +63,18 @@ func main() {
 	log.Printf("starting handbrake-batch watcher: build=%s input=%s output=%s preset=%s max_jobs=%d stability_sec=%d max_attempts=%d",
 		buildVersion, cfg.InputDir, cfg.OutputDir, cfg.PresetFile, cfg.MaxJobs, cfg.StabilitySec, cfg.MaxAttempts)
 
+	// hbbatch set umask 002 so created files stayed group-writable, matching
+	// the 0o775 directory permissions used throughout. The watcher inherits
+	// that contract now that the transcoder runs in-process.
+	syscall.Umask(0o002)
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
 	q := queue.NewQueue()
-	enc := encode.NewEncoder(cfg.HBBatch, encode.EnvFor(
-		cfg.InputDir, cfg.OutputDir, cfg.PresetFile, cfg.PresetName,
-		cfg.HandBrake, cfg.FFProbe, cfg.DryRun,
-	), cfg.DryRun)
+	enc := encode.NewEncoder(
+		cfg.HandBrake, cfg.FFProbe, cfg.PresetFile, cfg.PresetName, cfg.DryRun,
+	)
 
 	// inFlight tracks encodes currently running so that a source-file change
 	// (e.g. a Sonarr quality upgrade replacing the file mid-encode) can
@@ -103,12 +110,14 @@ func main() {
 	}
 
 	// Paths used during encoding.
-	// hbbatch writes to /output/.processing/<mirrored-path> so that the final
-	// /output/<mirrored-path> is only populated after a successful encode.
+	// HandBrakeCLI writes to /output/.processing/<mirrored-path> so that the
+	// final /output/<mirrored-path> is only populated after a successful
+	// encode.
 	processingDir := filepath.Join(cfg.OutputDir, ".processing")
 
 	// Ensure the processing directory exists (create it if absent).
-	// Use 0o775 to ensure group write permission, matching the umask 002 set in hbbatch.sh.
+	// Use 0o775 to ensure group write permission, per the umask 002 contract
+	// inherited from the original hbbatch script.
 	if err := os.MkdirAll(processingDir, 0o775); err != nil {
 		log.Printf("warning: failed to create processing dir %s: %v", processingDir, err)
 	}
@@ -199,8 +208,8 @@ func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 	finalOutputPath := filepath.Join(cfg.OutputDir, strings.TrimSuffix(job.RelativePath, filepath.Ext(job.RelativePath))+".m4v")
 
 	// Remove any partial file left in .processing by a previous killed
-	// run (e.g. container restart mid-encode) so hbbatch never mistakes
-	// a stale partial for a completed output.
+	// run (e.g. container restart mid-encode) so HandBrakeCLI never
+	// writes alongside a stale partial that would later be published.
 	if err := os.Remove(job.OutputPath); err != nil && !os.IsNotExist(err) {
 		log.Printf("warning: failed to remove stale processing file %s: %v", job.OutputPath, err)
 	}
@@ -208,7 +217,7 @@ func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 	// Per-job context: NO artificial deadline — a real encode can run
 	// for hours. It is cancelled only when the source file changes
 	// mid-encode (via onChange, e.g. a Sonarr quality upgrade), which
-	// signals the in-flight hbbatch/HandBrakeCLI process to stop.
+	// signals the in-flight HandBrakeCLI process to stop.
 	// (SHUTDOWN_GRACE is a SIGTERM courtesy window, not an encode
 	// timeout; using it as one killed every encode longer than the
 	// grace period and exhausted the retry budget.)
@@ -229,11 +238,19 @@ func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 		inFlightMu.Unlock()
 	}()
 
-	result, err := enc.Encode(jobCtx, job.SourcePath, job.OutputPath)
+	result, err := enc.Encode(jobCtx, job.SourcePath, job.OutputPath, func(pct float64) {
+		// Record live progress on the in-flight entry so a future
+		// dashboard can show it; the entry disappears with the job.
+		inFlightMu.Lock()
+		if inf, ok := inFlight[job.SourcePath]; ok {
+			inf.progress = pct
+		}
+		inFlightMu.Unlock()
+	})
 
 	// If the context was cancelled the source file changed mid-encode
-	// (e.g. a Sonarr quality upgrade). HandBrake/hbbatch was signalled
-	// to stop. Remove any partial output from the processing directory
+	// (e.g. a Sonarr quality upgrade). HandBrakeCLI was signalled to
+	// stop. Remove any partial output from the processing directory
 	// and drop the job from the queue; the poller re-enqueues the file
 	// once it re-stabilizes (fresh job, attempts reset).
 	if jobCtx.Err() != nil {
@@ -260,7 +277,8 @@ func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 		// Move the encoded file from /output/.processing/... to its final
 		// location at /output/... so consumers always see fully-encoded files.
 		// Ensure the destination directory exists.
-		// Use 0o775 to ensure group write permission, matching the umask 002 set in hbbatch.sh.
+		// Use 0o775 to ensure group write permission, per the umask 002
+		// contract inherited from the original hbbatch script.
 		if err := os.MkdirAll(filepath.Dir(finalOutputPath), 0o775); err != nil {
 			log.Printf("failed to create destination directory: %v", err)
 		} else if err := os.Rename(job.OutputPath, finalOutputPath); err != nil {
@@ -272,12 +290,12 @@ func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 
 	case result.Skip:
 		q.MarkDone(job.SourcePath)
-		// hbbatch skipped the file (e.g. probe failure); remove the partial
-		// processing file so it doesn't linger.
+		// The encoder skipped the file (e.g. probe failure); remove the
+		// partial processing file so it doesn't linger.
 		if err := os.Remove(job.OutputPath); err != nil && !os.IsNotExist(err) {
 			log.Printf("failed to remove partial processing file: %v", err)
 		}
-		log.Printf("skip: worker=%d file=%s", id, job.SourcePath)
+		log.Printf("skip: worker=%d file=%s reason=%s", id, job.SourcePath, result.Stderr)
 
 	default:
 		q.MarkFailed(job.SourcePath, result.Stderr, cfg.MaxAttempts)
@@ -286,8 +304,12 @@ func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 		if err := os.Remove(job.OutputPath); err != nil && !os.IsNotExist(err) {
 			log.Printf("failed to remove partial processing file: %v", err)
 		}
-		log.Printf("encode failed: worker=%d file=%s attempt=%d max=%d err=%s",
-			id, job.SourcePath, job.Attempts+1, cfg.MaxAttempts, result.FormatError(job.SourcePath))
+		lastProgress := ""
+		if result.LastProgress != "" {
+			lastProgress = fmt.Sprintf(" progress=%s", result.LastProgress)
+		}
+		log.Printf("encode failed: worker=%d file=%s attempt=%d max=%d%s err=%s",
+			id, job.SourcePath, job.Attempts+1, cfg.MaxAttempts, lastProgress, result.FormatError(job.SourcePath))
 
 		if !q.IsParked(job.SourcePath) {
 			backoff := time.Duration(1<<(job.Attempts)) * time.Minute
