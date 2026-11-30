@@ -14,9 +14,10 @@ optional GPU (VAAPI via `/dev/dri`) with a build arg.
 2. **Stability gate** — A file is only enqueued once its size and mtime are
    unchanged for `STABILITY_SECONDS` (default 60s), so in-progress copies are
    never picked up mid-write.
-3. **Transcode** — Each file is handed to `hbbatch`, which selects audio and
-   subtitle tracks per its built-in policy (English audio preferred, forced
-   subtitles burned, Foreign Audio Scan fallback).
+3. **Transcode** — Each file is probed with ffprobe and a Selection policy
+   picks its audio and subtitle tracks (English audio preferred, forced
+   subtitles burned, Foreign Audio Scan fallback); HandBrakeCLI then encodes
+   it with the configured preset.
 4. **Publish** — Encodes land in `<output>/.processing/…` and are atomically
    `mv`ed into their final mirrored path, so consumers never see a partial file.
 5. **Failure handling** — Failed encodes get a `.failed` sidecar with attempt
@@ -46,7 +47,6 @@ docker compose up --build
 
 ```
 handbrake-batch/
-├── hbbatch                      # HandBrakeCLI transcoder (shell script)
 ├── Dockerfile                   # Multi-stage image (Go builder + Debian slim)
 ├── docker-compose.yml           # Single service, three volume mounts
 ├── .env.example                 # Environment variable defaults
@@ -60,9 +60,10 @@ handbrake-batch/
 │       ├── config/              # Env + /config/config.json loading
 │       ├── poller/              # fsnotify + polling, stability gate
 │       ├── queue/               # Job queue, dedupe, park/re-arm
-│       ├── encode/              # hbbatch exec, exit codes
+│       ├── selection/           # ffprobe probe + audio/subtitle Selection policy
+│       ├── encode/              # HandBrakeCLI exec, streaming, exit codes
 │       └── state/               # .failed sidecar read/write
-└── input/                       # (you create) watched media folder
+├── input/                       # (you create) watched media folder
 ├── output/                      # (created) processed .m4v files
 └── config/                      # (you create) preset.json + config.json
 ```
@@ -95,7 +96,7 @@ Sonarr may "upgrade" a file's quality by replacing it with a higher-quality
 encode while handbrake-batch is still transcoding it — potentially after the
 stability window has passed. If the source file changes size or mtime while a
 job is in-flight, the watcher detects the change (fsnotify, with a polling
-fallback), signals the in-flight `hbbatch`/HandBrakeCLI process to stop,
+fallback), signals the in-flight HandBrakeCLI encode to stop,
 removes any partial output, and lets the poller re-enqueue the file once it
 re-stabilizes. The restarted job is a fresh encode (attempts reset) against
 the newer file.
@@ -215,12 +216,12 @@ docs, configures with `--disable-gtk` (CLI only), and adds `--enable-vaapi`
 when `GPU=1`. The resulting `HandBrakeCLI` binary is copied into the final
 runtime image.
 
-## hbbatch preset notes
+## Preset notes
 
 The reference preset (`ReBurn for HB (linux) 1.x v1.0.json`) has two audio
 output slots (AC3 passthrough + AAC transcode) and Foreign Audio Search enabled.
-`hbbatch` selects one English audio input and duplicates it into both output
-slots; subtitles use Foreign Audio Scan burned into the output.
+The Selection policy chooses one English audio input and duplicates it into
+both output slots; subtitles use Foreign Audio Scan burned into the output.
 
 `PRESET_NAME` is a static default (not derived from the JSON) so that preset
 files containing multiple presets don't cause ambiguity. Override with the

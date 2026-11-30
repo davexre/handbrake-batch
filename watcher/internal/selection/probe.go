@@ -1,11 +1,11 @@
-// Package selection ports hbbatch's ffprobe probing and Selection policy
-// (audio/subtitle track choice) into Go, as decided in
-// docs/adr/0001-absorb-hbbatch-into-watcher.md.
+// Package selection ports the ffprobe probing and Selection policy
+// (audio/subtitle track choice) that the original hbbatch shell script
+// performed, as decided in docs/adr/0001-absorb-hbbatch-into-watcher.md.
 //
-// The policy is a behavior-preserving port: every decision it makes is
-// verified against the bash oracle (testdata/oracle.sh -> golden.txt), which
-// extracts the selection functions from the live hbbatch script. The
-// documented behavior, in short:
+// The policy is a behavior-preserving port, verified against a bash oracle
+// that extracted hbbatch's own selection functions; testdata/golden.txt is
+// the frozen record of that characterization (hbbatch's final state is
+// retrievable as `git show b990640:hbbatch`). The documented behavior:
 //
 // Audio selection:
 //  1. The first English-equivalent audio track wins.
