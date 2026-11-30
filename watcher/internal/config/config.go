@@ -20,6 +20,7 @@ type Config struct {
 	PresetFile     string
 	PresetName     string
 	HandBrake      string
+	HBBatch        string // path to hbbatch transcoder script
 	FFProbe        string
 	DryRun         bool
 	MaxJobs        int
@@ -28,6 +29,8 @@ type Config struct {
 	ShutdownGrace  time.Duration
 	PollInterval   time.Duration
 	DebounceMs     int
+	PUID           int
+	PGID           int
 }
 
 var defaults = map[string]string{
@@ -37,6 +40,7 @@ var defaults = map[string]string{
 	"PRESET_FILE":      "/config/preset.json",
 	"PRESET_NAME":      "ReBurn for HB (linux) 1.x v1.0",
 	"HAND_BRAKE":       "/usr/local/bin/HandBrakeCLI",
+	"HBBATCH":          "/usr/local/bin/hbbatch",
 	"FFPROBE":          "/usr/bin/ffprobe",
 	"DRY_RUN":          "0",
 	"MAX_JOBS":         "1",
@@ -45,6 +49,8 @@ var defaults = map[string]string{
 	"SHUTDOWN_GRACE":   "300",
 	"POLL_INTERVAL":    "5s",
 	"DEBOUNCE_MS":      "500",
+	"PUID":             "1000",
+	"PGID":             "1000",
 }
 
 // envOrDefault returns the environment variable value, or the baked-in
@@ -100,6 +106,7 @@ func Load() (*Config, error) {
 		PresetFile:    envOrDefault("PRESET_FILE"),
 		PresetName:    envOrDefault("PRESET_NAME"),
 		HandBrake:     envOrDefault("HAND_BRAKE"),
+		HBBatch:       envOrDefault("HBBATCH"),
 		FFProbe:       envOrDefault("FFPROBE"),
 		DryRun:        envBool("DRY_RUN"),
 		MaxJobs:       envInt("MAX_JOBS", 1),
@@ -108,6 +115,8 @@ func Load() (*Config, error) {
 		ShutdownGrace: envDuration("SHUTDOWN_GRACE", 300*time.Second),
 		PollInterval:  envDuration("POLL_INTERVAL", 5*time.Second),
 		DebounceMs:    envInt("DEBOUNCE_MS", 500),
+		PUID:          envInt("PUID", 1000),
+		PGID:          envInt("PGID", 1000),
 	}
 
 	// Apply config.json overrides only for env vars that are not explicitly
@@ -138,6 +147,7 @@ func jsonKeys() []flatOverride {
 		{"PRESET_FILE", func(c *Config, v string) error { c.PresetFile = v; return nil }},
 		{"PRESET_NAME", func(c *Config, v string) error { c.PresetName = v; return nil }},
 		{"HAND_BRAKE", func(c *Config, v string) error { c.HandBrake = v; return nil }},
+		{"HBBATCH", func(c *Config, v string) error { c.HBBatch = v; return nil }},
 		{"FFPROBE", func(c *Config, v string) error { c.FFProbe = v; return nil }},
 		{"DRY_RUN", func(c *Config, v string) error {
 			c.DryRun = strings.ToLower(strings.TrimSpace(v)) == "1" ||
@@ -190,6 +200,22 @@ func jsonKeys() []flatOverride {
 				return err
 			}
 			c.DebounceMs = n
+			return nil
+		}},
+		{"PUID", func(c *Config, v string) error {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return err
+			}
+			c.PUID = n
+			return nil
+		}},
+		{"PGID", func(c *Config, v string) error {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return err
+			}
+			c.PGID = n
 			return nil
 		}},
 	}

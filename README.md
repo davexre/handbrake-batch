@@ -17,7 +17,7 @@ optional GPU (VAAPI via `/dev/dri`) with a build arg.
 3. **Transcode** — Each file is handed to `hbbatch`, which selects audio and
    subtitle tracks per its built-in policy (English audio preferred, forced
    subtitles burned, Foreign Audio Scan fallback).
-4. **Publish** — Encodes land in `<output>/.inprogress/…` and are atomically
+4. **Publish** — Encodes land in `<output>/.processing/…` and are atomically
    `mv`ed into their final mirrored path, so consumers never see a partial file.
 5. **Failure handling** — Failed encodes get a `.failed` sidecar with attempt
    count and last error, exponential backoff (`2^attempt` minutes), and are

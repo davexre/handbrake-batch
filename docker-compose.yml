@@ -9,6 +9,7 @@ services:
     image: handbrake-batch:latest
     container_name: handbrake-batch
     restart: unless-stopped
+    user: "${PUID}:${PGID}"
     environment:
       - INPUT_DIR=/input
       - OUTPUT_DIR=/output
@@ -23,6 +24,9 @@ services:
       - MAX_ATTEMPTS=5
       - SHUTDOWN_GRACE=300
       - POLL_INTERVAL=5s
+      - DEBUG_LOGGING=1
+      - PUID=13013
+      - PGID=13000
     volumes:
       # Mount your media input folder read-only.
       - ./input:/input:ro
@@ -32,8 +36,8 @@ services:
       - ./config:/config:ro
     # Uncomment for GPU passthrough (Intel/AMD VAAPI via /dev/dri).
     # Requires GPU: "1" build arg and /dev/dri on the host.
-    # devices:
-    #   - /dev/dri:/dev/dri
+    #    devices:
+    #  - /dev/dri:/dev/dri
     healthcheck:
       # The watcher touches /output/.heartbeat each loop iteration.
       test: ["CMD", "test", "-f", "/output/.heartbeat"]

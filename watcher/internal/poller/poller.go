@@ -54,6 +54,24 @@ type Poller struct {
 	mu               sync.Mutex
 	pending          map[string]*pendingFile // keyed by path
 	stop             chan struct{}
+	debug            bool                    // debug logging enabled via DEBUG_LOGGING env var
+}
+
+// debugEnabled reports whether DEBUG_LOGGING is set to a truthy value.
+func debugEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("DEBUG_LOGGING"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+// debugf logs only when debug logging is enabled.
+func (p *Poller) debugf(format string, args ...any) {
+	if p.debug {
+		log.Printf(format, args...)
+	}
 }
 
 type pendingFile struct {
@@ -73,6 +91,7 @@ func New(inputDir string, stabilitySeconds int, onChange func(string)) *Poller {
 		onChange:         onChange,
 		pending:          make(map[string]*pendingFile),
 		stop:             make(chan struct{}),
+		debug:            debugEnabled(),
 	}
 }
 
@@ -126,8 +145,13 @@ func (p *Poller) Run(ctx context.Context, onCandidate func(string), pollInterval
 		defer watcher.Close()
 		if err := watcher.Add(p.inputDir); err == nil {
 			log.Printf("watching with fsnotify: dir=%s", p.inputDir)
-			p.runFSNotify(ctx, watcher, cb)
-			return nil
+			// Run fsnotify for low-latency event delivery, with polling as a
+			// concurrent safety net. On Linux (notably Docker overlayfs with
+			// read-only bind mounts) fsnotify can register a watch successfully
+			// yet silently stop delivering inotify events; polling guarantees
+			// new files are still discovered within pollInterval.
+			go p.runFSNotify(ctx, watcher, cb)
+			return p.runPolling(ctx, pollInterval, cb)
 		}
 		log.Printf("fsnotify watch failed, falling back to polling: %v", err)
 	} else {
@@ -173,6 +197,7 @@ func (p *Poller) handleEvent(event fsnotify.Event) {
 	if IsIgnored(path) || !isMediaFile(path) {
 		return
 	}
+	p.debugf("fsnotify event: op=%v path=%s", event.Op, path)
 	info, err := os.Stat(path)
 	if err != nil {
 		return
@@ -208,6 +233,7 @@ func (p *Poller) flushStable(cb func(string)) {
 		if now.Sub(pf.stableAt) >= time.Duration(p.stabilitySeconds)*time.Second {
 			pf.enqueued = true
 			ready = append(ready, path)
+			p.debugf("file stabilized, enqueuing: path=%s", path)
 		}
 	}
 	p.mu.Unlock()
@@ -241,6 +267,7 @@ func (p *Poller) track(path string, size int64, modTime time.Time) (changed bool
 		existing.lastMod = modTime
 		existing.stableAt = time.Now()
 		existing.enqueued = false
+		p.debugf("stability timer restarted (file still changing): path=%s size=%d mod=%v", path, size, modTime)
 		return true
 	}
 	return false
@@ -264,6 +291,7 @@ func (p *Poller) runPolling(ctx context.Context, pollInterval time.Duration, cb 
 				}
 				if p.track(path, info.Size(), info.ModTime()) {
 					changed = append(changed, path)
+					p.debugf("poll detected change: path=%s", path)
 				}
 				return nil
 			})
