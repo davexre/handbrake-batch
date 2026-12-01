@@ -48,6 +48,10 @@ _Avoid_: process, handler
 A job that has exceeded `MAX_ATTEMPTS` and will no longer be retried until re-armed.
 _Avoid_: dead, failed forever
 
+**Backoff**:
+The wait before a failed job retries: `2^attempt` minutes, capped at 24h. After a restart it starts fresh, while attempts and Parked status persist (ADR 0002).
+_Avoid_: cooldown, delay
+
 **Re-arm**:
 Re-enqueue a parked or failed job when its source file's size or mtime changes.
 _Avoid_: reset, retry
@@ -79,6 +83,10 @@ _Avoid_: confirmed, done
 **Inferred completion**:
 A journal entry written because the output exists but this watcher never encoded it; becomes a witnessed completion on its next encode.
 _Avoid_: assumed, guessed, seems-encoded
+
+**Fingerprint**:
+The source's size and mtime recorded at encode time; the journal compares a discovered file's current stat against it to decide Skip versus re-encode.
+_Avoid_: hash, checksum (nothing is content-derived)
 
 **Re-encode**:
 Re-enqueue a previously completed job by operator command, producing a fresh encode that replaces the existing output; requires the source file to still exist.
