@@ -9,7 +9,7 @@ before planning anything — it is the status source of truth.
 |---|------------|-----------------|-----|--------|
 | 1 | Absorb hbbatch into the Go watcher — behavior-preserving port, verified against a bash oracle | [ADR 0001](adr/0001-absorb-hbbatch-into-watcher.md) | #6 | Merged 2026-12-01 |
 | 2 | Durable state — `.failed` sidecars + JSONL completion journal (skip oracle, inferred-completion bootstrap, re-arm fix) | [ADR 0002](adr/0002-sidecars-and-journal-state-model.md) | #7, #8 | Merged 2026-12-01 |
-| 3 | Web UI / HTTP API — queue dashboard + basic metrics | [ADR 0003](adr/0003-dashboard-and-http-api.md) | — | Decisions recorded; implementation not started |
+| 3 | Web UI / HTTP API — queue dashboard + basic metrics | [ADR 0003](adr/0003-dashboard-and-http-api.md) | — | Implementation complete on branch `web-ui`; awaiting operator soak, then merge |
 
 Roadmap items beyond workstream 3 (README "Roadmap") are unsequenced:
 Plex/Jellyfin rescan notifications, metadata lookup / renaming,

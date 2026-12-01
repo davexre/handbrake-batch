@@ -325,6 +325,14 @@ fresh processes, restart/upgrade cycles):
 scripts/smoke-durable-state.sh
 ```
 
+Process-level smoke test for the dashboard and HTTP API (fake binaries,
+one running watcher, curl-driven commands — pause, cancel, re-arm,
+re-encode):
+
+```bash
+scripts/smoke-web-ui.sh
+```
+
 No `Makefile` in v1 — `docker compose` is the primary interface.
 
 ## Roadmap (out of v1)
