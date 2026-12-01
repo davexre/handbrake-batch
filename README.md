@@ -52,6 +52,38 @@ Queue state survives container restarts (see `docs/adr/0002`):
   re-encodes everything (outputs are re-verified and re-journaled as
   witnessed completions).
 
+## Web dashboard and HTTP API
+
+The watcher serves a queue dashboard and a small HTTP API on `API_PORT`
+(default 8080; see `docs/adr/0003`). **There is no authentication — this
+is a LAN-only media server and the network is the trust boundary.** If
+you publish the port beyond your LAN, do so knowingly (a reverse proxy
+with auth, or firewall rules).
+
+| Route | What it does |
+|---|---|
+| `GET /` | The dashboard: one embedded page, no build tooling |
+| `GET /api/queue` | Queue snapshot: paused flag, counts (queued / running / parked / skipped), running jobs with live progress, queued and parked jobs |
+| `GET /api/progress` | The same snapshot streamed over Server-Sent Events, one frame per second |
+| `GET /api/history?limit=20` | Recent completions from the journal with encode durations and their rolling average (limit capped at 100) |
+| `POST /api/pause` / `POST /api/resume` | Queue commands: workers finish in-flight encodes, then start nothing new. Pause is **not** remembered across restarts |
+| `POST /api/cancel` `{"source_path": "…"}` | Stop an in-flight encode: the job is parked with its attempt budget **preserved** (not spent, not reset) and re-armable |
+| `POST /api/rearm` `{"source_path": "…"}` | Re-arm a parked job: fresh encode, fresh budget, failure record cleared |
+| `POST /api/reencode` `{"output_path": "…"}` | Re-encode a completed job: the source must still exist; a fresh encode atomically replaces the existing output |
+
+Command semantics follow `GLOSSARY.md`. Two restart notes: a cancelled
+job's *remaining* budget is restored like any other failure state
+(ADR 0002) — an unspent budget resumes retrying after a restart, a
+spent one stays parked; and the skipped count is process-lifetime
+telemetry, so it resets on restart when the tree is re-evaluated.
+Completions from before this build show their duration as *unknown*
+(the journal entry predates the field).
+
+The API is an observer: a port conflict or client bug logs a warning
+and encoding continues unaffected, and the dashboard holds no state of
+its own — it composes the queue, the journal, and the in-flight
+tracker.
+
 ## Quick start
 
 ```bash
@@ -68,6 +100,8 @@ cp .env.example .env
 docker compose up --build
 
 # 5. Drop media files into ./input. Processed .m4v files appear in ./output.
+
+# 6. Open the dashboard: http://localhost:8080
 ```
 
 ## Directory layout
@@ -87,10 +121,12 @@ handbrake-batch/
 │       ├── config/              # Env + /config/config.json loading
 │       ├── poller/              # fsnotify + polling, stability gate
 │       ├── discovery/           # durable-state decision tree (skip / restore / re-arm)
-│       ├── queue/               # Job queue, dedupe, park/re-arm
+│       ├── queue/               # Job queue, dedupe, park/re-arm, pause
 │       ├── selection/           # ffprobe probe + audio/subtitle Selection policy
 │       ├── encode/              # HandBrakeCLI exec, streaming, exit codes
 │       ├── journal/             # append-only JSONL completion journal (skip oracle)
+│       ├── inflight/            # running encodes: live progress + cancel hooks
+│       ├── api/                 # HTTP API, SSE progress, embedded dashboard page
 │       └── state/               # .failed sidecar read/write
 ├── input/                       # (you create) watched media folder
 ├── output/                      # (created) processed .m4v files
@@ -119,6 +155,7 @@ keys mirror the env var names; env vars take precedence.
 | `SHUTDOWN_GRACE` | `300` | Seconds to let in-flight encode finish on SIGTERM |
 | `POLL_INTERVAL` | `5s` | Fallback poll interval (fsnotify primary) |
 | `HISTORY_MAX_ENTRIES` | `10000` | Completion journal cap (`<output>/.history.jsonl`); oldest pruned first |
+| `API_PORT` | `8080` | Dashboard + HTTP API listen port (no auth; LAN-only) |
 
 ## Sonarr quality upgrades
 
@@ -195,6 +232,7 @@ services:
       - MAX_ATTEMPTS=5
       - SHUTDOWN_GRACE=300
       - POLL_INTERVAL=5s
+      - API_PORT=8080
     volumes:
       # Watched source folder — mounted read-only so the container cannot modify it.
       - /mnt/media/input:/input:ro
@@ -202,6 +240,11 @@ services:
       - /mnt/media/output:/output
       # HandBrake preset JSON and optional config.json.
       - /mnt/media/config:/config:ro
+    # Dashboard + HTTP API. The host port is env-tunable; the container
+    # always listens on 8080. No auth by design — LAN-only trust model
+    # (docs/adr/0003).
+    ports:
+      - "${API_PORT:-8080}:8080"
     # GPU (VAAPI) passthrough for Intel/AMD /dev/dri. Requires GPU: "1" build arg.
     devices:
       - /dev/dri:/dev/dri
@@ -286,7 +329,6 @@ No `Makefile` in v1 — `docker compose` is the primary interface.
 
 ## Roadmap (out of v1)
 
-- Web UI / HTTP API (incl. queue dashboard and basic metrics)
 - Plex / Jellyfin library rescan notifications
 - Metadata lookup or automatic file renaming
 - Per-content-type preset routing

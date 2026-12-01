@@ -34,6 +34,12 @@ services:
       - ./output:/output
       # Mount HandBrake preset JSON and optional config.json here.
       - ./config:/config:ro
+    # Dashboard + HTTP API (docs/adr/0003). The host port is env-tunable
+    # via API_PORT in .env; the container always listens on 8080. No
+    # auth by design — the LAN is the trust boundary, documented in the
+    # README.
+    ports:
+      - "${API_PORT:-8080}:8080"
     # Uncomment for GPU passthrough (Intel/AMD VAAPI via /dev/dri).
     # Requires GPU: "1" build arg and /dev/dri on the host.
     #    devices:
