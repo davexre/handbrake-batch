@@ -14,16 +14,43 @@ optional GPU (VAAPI via `/dev/dri`) with a build arg.
 2. **Stability gate** — A file is only enqueued once its size and mtime are
    unchanged for `STABILITY_SECONDS` (default 60s), so in-progress copies are
    never picked up mid-write.
-3. **Transcode** — Each file is probed with ffprobe and a Selection policy
+3. **Skip check** — A discovered file whose final output exists *and* whose
+   source size+mtime match its entry in the completion journal
+   (`/output/.history.jsonl`) is counted as processed and skipped — including
+   across restarts. A source that no longer matches its journal entry (e.g. a
+   Sonarr quality upgrade, even one that landed while the watcher was down) is
+   re-encoded with a fresh attempt budget. Outputs that predate the journal
+   get an *inferred completion* entry: skipped once, upgraded to a *witnessed
+   completion* on their next encode.
+4. **Transcode** — Each file is probed with ffprobe and a Selection policy
    picks its audio and subtitle tracks (English audio preferred, forced
    subtitles burned, Foreign Audio Scan fallback); HandBrakeCLI then encodes
    it with the configured preset.
-4. **Publish** — Encodes land in `<output>/.processing/…` and are atomically
+5. **Publish** — Encodes land in `<output>/.processing/…` and are atomically
    `mv`ed into their final mirrored path, so consumers never see a partial file.
-5. **Failure handling** — Failed encodes get a `.failed` sidecar with attempt
-   count and last error, exponential backoff (`2^attempt` minutes), and are
-   parked after `MAX_ATTEMPTS` (default 5). A source file change re-arms a
-   parked job.
+6. **Failure handling** — Failed encodes get a `.failed` sidecar next to the
+   *final* output path with attempt count and last error, exponential backoff
+   (`2^attempt` minutes), and are parked after `MAX_ATTEMPTS` (default 5). A
+   source file change re-arms a parked or failed job: fresh encode, fresh
+   attempt budget, sidecar cleared.
+
+## Durable state and restarts
+
+Queue state survives container restarts (see `docs/adr/0002`):
+
+- **Completions** live in the append-only JSONL journal at
+  `<output>/.history.jsonl`, capped at `HISTORY_MAX_ENTRIES` (default 10,000;
+  oldest entries pruned first). Each entry records the source's size+mtime at
+  encode time — the fingerprint the skip check compares against.
+- **Failures** live in per-output `.failed` sidecars. On startup, every
+  discovered file with a sidecar re-enters the queue with its attempt budget
+  intact, or stays parked if the budget is spent. Backoff timers start fresh —
+  a restart never leaves a job waiting out a backoff it already partially
+  served, but it never wipes the budget either.
+- **Skipped is not re-encoded**: after a restart, completed files are skipped
+  by the journal check rather than re-encoded. Deleting the journal
+  re-encodes everything (outputs are re-verified and re-journaled as
+  witnessed completions).
 
 ## Quick start
 
@@ -59,9 +86,11 @@ handbrake-batch/
 │   └── internal/
 │       ├── config/              # Env + /config/config.json loading
 │       ├── poller/              # fsnotify + polling, stability gate
+│       ├── discovery/           # durable-state decision tree (skip / restore / re-arm)
 │       ├── queue/               # Job queue, dedupe, park/re-arm
 │       ├── selection/           # ffprobe probe + audio/subtitle Selection policy
 │       ├── encode/              # HandBrakeCLI exec, streaming, exit codes
+│       ├── journal/             # append-only JSONL completion journal (skip oracle)
 │       └── state/               # .failed sidecar read/write
 ├── input/                       # (you create) watched media folder
 ├── output/                      # (created) processed .m4v files
@@ -89,6 +118,7 @@ keys mirror the env var names; env vars take precedence.
 | `MAX_ATTEMPTS` | `5` | Retries before a job is parked |
 | `SHUTDOWN_GRACE` | `300` | Seconds to let in-flight encode finish on SIGTERM |
 | `POLL_INTERVAL` | `5s` | Fallback poll interval (fsnotify primary) |
+| `HISTORY_MAX_ENTRIES` | `10000` | Completion journal cap (`<output>/.history.jsonl`); oldest pruned first |
 
 ## Sonarr quality upgrades
 
@@ -104,6 +134,12 @@ the newer file.
 This means an in-flight encode is never silently left running against a
 stale file, and a `.failed` sidecar is not written for a cancellation — the
 file is simply re-processed once stable.
+
+An upgrade that lands while the watcher is *stopped* is caught on the next
+startup scan: the journal's recorded fingerprint no longer matches the new
+source, so the file is re-encoded with a fresh attempt budget (and any
+failure record from the old source is cleared). The same fingerprint check
+also re-arms a parked job whose source file changed.
 
 ## GPU support
 
@@ -237,6 +273,13 @@ go mod tidy
 go run ./cmd/watcher \
   -input-dir /tmp/input \
   -output-dir /tmp/output
+```
+
+Process-level smoke test for the durable-state behavior (fake binaries,
+fresh processes, restart/upgrade cycles):
+
+```bash
+scripts/smoke-durable-state.sh
 ```
 
 No `Makefile` in v1 — `docker compose` is the primary interface.
