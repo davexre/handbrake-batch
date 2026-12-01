@@ -106,10 +106,9 @@ FROM debian:bookworm-slim AS runtime
 
 ARG GPU
 
-# Runtime dependencies: ffmpeg (ffprobe), jq, ca-certificates.
+# Runtime dependencies: ffmpeg (ffprobe), ca-certificates.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ffmpeg \
-        jq \
         ca-certificates \
         libjansson4 \
         libturbojpeg0 \
@@ -131,10 +130,10 @@ RUN if [ "$GPU" = "1" ]; then \
 COPY --from=handbrake-build /handbrake/build/HandBrakeCLI /usr/local/bin/HandBrakeCLI
 RUN chmod +x /usr/local/bin/HandBrakeCLI
 
-# Copy the watcher binary and hbbatch transcoder script.
+# Copy the watcher binary. Probing, Selection, and encoding all run
+# in-process; HandBrakeCLI is the only external tool invoked.
 COPY --from=builder /watcher /usr/local/bin/watcher
-COPY hbbatch /usr/local/bin/hbbatch
-RUN chmod +x /usr/local/bin/watcher /usr/local/bin/hbbatch
+RUN chmod +x /usr/local/bin/watcher
 
 # Verify HandBrakeCLI runs.
 RUN HandBrakeCLI --version

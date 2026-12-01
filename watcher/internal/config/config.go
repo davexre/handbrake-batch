@@ -14,43 +14,41 @@ import (
 // variables, with an optional flat JSON file at /config/config.json as an
 // override source. Environment variables are authoritative.
 type Config struct {
-	InputDir       string
-	OutputDir      string
-	ConfigDir      string
-	PresetFile     string
-	PresetName     string
-	HandBrake      string
-	HBBatch        string // path to hbbatch transcoder script
-	FFProbe        string
-	DryRun         bool
-	MaxJobs        int
-	StabilitySec   int
-	MaxAttempts    int
-	ShutdownGrace  time.Duration
-	PollInterval   time.Duration
-	DebounceMs     int
-	PUID           int
-	PGID           int
+	InputDir      string
+	OutputDir     string
+	ConfigDir     string
+	PresetFile    string
+	PresetName    string
+	HandBrake     string
+	FFProbe       string
+	DryRun        bool
+	MaxJobs       int
+	StabilitySec  int
+	MaxAttempts   int
+	ShutdownGrace time.Duration
+	PollInterval  time.Duration
+	DebounceMs    int
+	PUID          int
+	PGID          int
 }
 
 var defaults = map[string]string{
-	"INPUT_DIR":        "/input",
-	"OUTPUT_DIR":       "/output",
-	"CONFIG_DIR":       "/config",
-	"PRESET_FILE":      "/config/preset.json",
-	"PRESET_NAME":      "ReBurn for HB (linux) 1.x v1.0",
-	"HAND_BRAKE":       "/usr/local/bin/HandBrakeCLI",
-	"HBBATCH":          "/usr/local/bin/hbbatch",
-	"FFPROBE":          "/usr/bin/ffprobe",
-	"DRY_RUN":          "0",
-	"MAX_JOBS":         "1",
-	"STABILITY_SECONDS":"60",
-	"MAX_ATTEMPTS":     "5",
-	"SHUTDOWN_GRACE":   "300",
-	"POLL_INTERVAL":    "5s",
-	"DEBOUNCE_MS":      "500",
-	"PUID":             "1000",
-	"PGID":             "1000",
+	"INPUT_DIR":         "/input",
+	"OUTPUT_DIR":        "/output",
+	"CONFIG_DIR":        "/config",
+	"PRESET_FILE":       "/config/preset.json",
+	"PRESET_NAME":       "ReBurn for HB (linux) 1.x v1.0",
+	"HAND_BRAKE":        "/usr/local/bin/HandBrakeCLI",
+	"FFPROBE":           "/usr/bin/ffprobe",
+	"DRY_RUN":           "0",
+	"MAX_JOBS":          "1",
+	"STABILITY_SECONDS": "60",
+	"MAX_ATTEMPTS":      "5",
+	"SHUTDOWN_GRACE":    "300",
+	"POLL_INTERVAL":     "5s",
+	"DEBOUNCE_MS":       "500",
+	"PUID":              "1000",
+	"PGID":              "1000",
 }
 
 // envOrDefault returns the environment variable value, or the baked-in
@@ -106,7 +104,6 @@ func Load() (*Config, error) {
 		PresetFile:    envOrDefault("PRESET_FILE"),
 		PresetName:    envOrDefault("PRESET_NAME"),
 		HandBrake:     envOrDefault("HAND_BRAKE"),
-		HBBatch:       envOrDefault("HBBATCH"),
 		FFProbe:       envOrDefault("FFPROBE"),
 		DryRun:        envBool("DRY_RUN"),
 		MaxJobs:       envInt("MAX_JOBS", 1),
@@ -134,8 +131,8 @@ func Load() (*Config, error) {
 
 // flatOverride maps JSON keys to setter closures on the Config.
 type flatOverride struct {
-	key      string
-	setFunc  func(*Config, string) error
+	key     string
+	setFunc func(*Config, string) error
 }
 
 // jsonKeys maps config.json field names to setter closures.
@@ -147,7 +144,6 @@ func jsonKeys() []flatOverride {
 		{"PRESET_FILE", func(c *Config, v string) error { c.PresetFile = v; return nil }},
 		{"PRESET_NAME", func(c *Config, v string) error { c.PresetName = v; return nil }},
 		{"HAND_BRAKE", func(c *Config, v string) error { c.HandBrake = v; return nil }},
-		{"HBBATCH", func(c *Config, v string) error { c.HBBatch = v; return nil }},
 		{"FFPROBE", func(c *Config, v string) error { c.FFProbe = v; return nil }},
 		{"DRY_RUN", func(c *Config, v string) error {
 			c.DryRun = strings.ToLower(strings.TrimSpace(v)) == "1" ||

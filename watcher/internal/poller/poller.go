@@ -30,7 +30,7 @@ func IsIgnored(path string) bool {
 			return true
 		}
 	}
-	if strings.Contains(path, "/.inprogress/") {
+	if strings.Contains(path, "/.processing/") {
 		return true
 	}
 	return false
@@ -51,10 +51,11 @@ type Poller struct {
 	stabilitySeconds int
 	onCandidate      func(path string) // file (re-)stable -> (re-)enqueue
 	onChange         func(path string) // enqueued file changed -> cancel in-flight encode
+	onTick           func()            // called once per polling-loop iteration; used to refresh the heartbeat
 	mu               sync.Mutex
 	pending          map[string]*pendingFile // keyed by path
 	stop             chan struct{}
-	debug            bool                    // debug logging enabled via DEBUG_LOGGING env var
+	debug            bool // debug logging enabled via DEBUG_LOGGING env var
 }
 
 // debugEnabled reports whether DEBUG_LOGGING is set to a truthy value.
@@ -83,15 +84,29 @@ type pendingFile struct {
 }
 
 // New creates a Poller for inputDir. onChange reports changes to files that
-// have already been enqueued (used to cancel in-flight encodes).
-func New(inputDir string, stabilitySeconds int, onChange func(string)) *Poller {
+// have already been enqueued (used to cancel in-flight encodes). onTick, if
+// non-nil, is invoked once per polling-loop iteration; the watcher uses it to
+// refresh the heartbeat file so its freshness proves the discovery pipeline
+// (not just the process) is alive.
+func New(inputDir string, stabilitySeconds int, onChange func(string), onTick func()) *Poller {
 	return &Poller{
 		inputDir:         inputDir,
 		stabilitySeconds: stabilitySeconds,
 		onChange:         onChange,
+		onTick:           onTick,
 		pending:          make(map[string]*pendingFile),
 		stop:             make(chan struct{}),
 		debug:            debugEnabled(),
+	}
+}
+
+// touchHeartbeat invokes the onTick callback under lock if it is set.
+func (p *Poller) touchHeartbeat() {
+	p.mu.Lock()
+	onTick := p.onTick
+	p.mu.Unlock()
+	if onTick != nil {
+		onTick()
 	}
 }
 
@@ -279,11 +294,17 @@ func (p *Poller) runPolling(ctx context.Context, pollInterval time.Duration, cb 
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 
+	// Touch once immediately so the heartbeat exists from startup; then once
+	// per iteration below. The heartbeat's freshness therefore proves this
+	// loop is running: if it stalls, the docker healthcheck goes unhealthy.
+	p.touchHeartbeat()
+
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
+			p.touchHeartbeat()
 			var changed []string
 			filepath.Walk(p.inputDir, func(path string, info os.FileInfo, err error) error {
 				if err != nil || info.IsDir() || IsIgnored(path) || !isMediaFile(path) {
