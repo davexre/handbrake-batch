@@ -22,7 +22,7 @@ import (
 
 // newServer wires a Server over temp trees and starts it serving. The
 // returned pieces are the owning objects the handlers compose.
-func newServer(t *testing.T) (*httptest.Server, *queue.Queue, *inflight.Tracker, *journal.Journal, string, string) {
+func newServer(t *testing.T) (*httptest.Server, *queue.Queue, *inflight.Tracker, *journal.Journal, string, string, *discovery.Planner) {
 	t.Helper()
 	input, output := t.TempDir(), t.TempDir()
 	processing := filepath.Join(output, ".processing")
@@ -34,7 +34,7 @@ func newServer(t *testing.T) (*httptest.Server, *queue.Queue, *inflight.Tracker,
 	q := queue.NewQueue()
 	tr := inflight.New()
 	// No poller runs in these tests, so the planner only supplies the
-	// skip counter (always zero here).
+	// skip counter and the re-arming list.
 	planner := discovery.New(input, output, processing, 3, jrnl, q)
 
 	s := New(Deps{
@@ -48,7 +48,7 @@ func newServer(t *testing.T) (*httptest.Server, *queue.Queue, *inflight.Tracker,
 	})
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
-	return ts, q, tr, jrnl, input, output
+	return ts, q, tr, jrnl, input, output, planner
 }
 
 // getJSON fetches path and decodes the response body into v.
@@ -82,7 +82,7 @@ func postJSON(t *testing.T, url, body string, v any) *http.Response {
 }
 
 func TestDashboardPageServedAtRoot(t *testing.T) {
-	ts, _, _, _, _, _ := newServer(t)
+	ts, _, _, _, _, _, _ := newServer(t)
 
 	resp, err := http.Get(ts.URL + "/")
 	if err != nil {
@@ -102,7 +102,7 @@ func TestDashboardPageServedAtRoot(t *testing.T) {
 }
 
 func TestQueueFrameJoinsStatusAndProgress(t *testing.T) {
-	ts, q, tr, _, input, output := newServer(t)
+	ts, q, tr, _, input, output, _ := newServer(t)
 
 	source := filepath.Join(input, "movie.mkv")
 	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
@@ -151,8 +151,42 @@ func TestQueueFrameJoinsStatusAndProgress(t *testing.T) {
 	}
 }
 
+func TestQueueFrameListsRearmingSources(t *testing.T) {
+	ts, _, _, _, input, _, planner := newServer(t)
+	source := filepath.Join(input, "movie.mkv")
+	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// A change observed on disk (the mid-encode Sonarr-upgrade case):
+	// the mark exists until the file's next stable report.
+	planner.OnChange(source)
+
+	var f frame
+	getJSON(t, ts.URL+"/api/queue", &f)
+	if f.Counts.Rearming != 1 || len(f.Rearming) != 1 || f.Rearming[0].SourcePath != source {
+		t.Fatalf("frame re-arming = %+v (count %d), want the changed source", f.Rearming, f.Counts.Rearming)
+	}
+	// Deliberately not counted as queued: the stability window exists
+	// precisely because the file is not ready to encode.
+	if f.Counts.Queued != 0 {
+		t.Errorf("counts.Queued = %d, want 0 — a re-arming source is not queued", f.Counts.Queued)
+	}
+
+	// The next stable report consumes the mark and enqueues the job:
+	// the file moves from re-arming to queued.
+	planner.OnStable(source)
+	getJSON(t, ts.URL+"/api/queue", &f)
+	if f.Counts.Rearming != 0 {
+		t.Fatalf("re-arming survived the stable report: %+v", f.Rearming)
+	}
+	if f.Counts.Queued != 1 {
+		t.Errorf("counts.Queued = %d after the stable report, want the re-armed job", f.Counts.Queued)
+	}
+}
+
 func TestPauseResumeCommandsGateDequeue(t *testing.T) {
-	ts, q, _, _, input, output := newServer(t)
+	ts, q, _, _, input, output, _ := newServer(t)
 
 	q.Enqueue(filepath.Join(input, "movie.mkv"), filepath.Join(output, ".processing", "movie.m4v"), "movie.mkv", false)
 
@@ -186,7 +220,7 @@ func TestPauseResumeCommandsGateDequeue(t *testing.T) {
 }
 
 func TestProgressStreamEmitsFramesAndEndsOnDisconnect(t *testing.T) {
-	ts, _, _, _, _, _ := newServer(t)
+	ts, _, _, _, _, _, _ := newServer(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -239,7 +273,7 @@ func TestProgressStreamEmitsFramesAndEndsOnDisconnect(t *testing.T) {
 }
 
 func TestCancelCommandSignalsOperatorStop(t *testing.T) {
-	ts, _, tr, _, input, _ := newServer(t)
+	ts, _, tr, _, input, _, _ := newServer(t)
 	source := filepath.Join(input, "movie.mkv")
 
 	_, cancel := context.WithCancel(context.Background())
@@ -272,7 +306,7 @@ func TestCancelCommandSignalsOperatorStop(t *testing.T) {
 }
 
 func TestRearmCommandUnparksAndClearsSidecar(t *testing.T) {
-	ts, q, _, _, input, output := newServer(t)
+	ts, q, _, _, input, output, _ := newServer(t)
 	source := filepath.Join(input, "movie.mkv")
 	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
 		t.Fatal(err)
@@ -302,7 +336,7 @@ func TestRearmCommandUnparksAndClearsSidecar(t *testing.T) {
 }
 
 func TestReencodeCommand(t *testing.T) {
-	ts, q, tr, jrnl, input, output := newServer(t)
+	ts, q, tr, jrnl, input, output, _ := newServer(t)
 	source := filepath.Join(input, "movie.mkv")
 	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
 		t.Fatal(err)
@@ -372,7 +406,7 @@ func TestReencodeCommand(t *testing.T) {
 }
 
 func TestHistoryEndpointReturnsNewestWithAverage(t *testing.T) {
-	ts, _, _, jrnl, input, output := newServer(t)
+	ts, _, _, jrnl, input, output, _ := newServer(t)
 
 	appendRec := func(name string, dur int64) {
 		if err := jrnl.Append(journal.Record{
@@ -420,7 +454,7 @@ func TestHistoryEndpointReturnsNewestWithAverage(t *testing.T) {
 }
 
 func TestMethodGuardsRejectWrongVerbs(t *testing.T) {
-	ts, _, _, _, _, _ := newServer(t)
+	ts, _, _, _, _, _, _ := newServer(t)
 
 	for _, path := range []string{"/api/pause", "/api/resume", "/api/cancel", "/api/rearm", "/api/reencode"} {
 		if resp, err := http.Get(ts.URL + path); err != nil || resp.StatusCode != http.StatusMethodNotAllowed {
