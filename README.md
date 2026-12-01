@@ -46,7 +46,10 @@ Queue state survives container restarts (see `docs/adr/0002`):
   discovered file with a sidecar re-enters the queue with its attempt budget
   intact, or stays parked if the budget is spent. Backoff timers start fresh —
   a restart never leaves a job waiting out a backoff it already partially
-  served, but it never wipes the budget either.
+  served, but it never wipes the budget either. A **held** sidecar
+  (ADR 0004) is the one exception to the unspent-budget rule: it restores
+  as parked regardless of budget, and no re-arm releases it — only the
+  dashboard's Re-arm command does.
 - **Skipped is not re-encoded**: after a restart, completed files are skipped
   by the journal check rather than re-encoded. Deleting the journal
   re-encodes everything (outputs are re-verified and re-journaled as
@@ -68,17 +71,21 @@ with auth, or firewall rules).
 | `GET /api/history?limit=20` | Recent completions from the journal with encode durations and their rolling average (limit capped at 100) |
 | `POST /api/pause` / `POST /api/resume` | Queue commands: workers finish in-flight encodes, then start nothing new. Pause is **not** remembered across restarts |
 | `POST /api/cancel` `{"source_path": "…"}` | Stop an in-flight encode: the job is parked with its attempt budget **preserved** (not spent, not reset) and re-armable |
-| `POST /api/rearm` `{"source_path": "…"}` | Re-arm a parked job: fresh encode, fresh budget, failure record cleared |
+| `POST /api/hold` `{"source_path": "…"}` | Park a queued job without encoding it — "held by operator". The hold outlasts restarts and **blocks re-arm** (a source change does not release it); only Re-arm does |
+| `POST /api/reorder` `{"source_path": "…", "direction": "up"\|"down"}` | Move a queued job within the FIFO order. The queue encodes oldest-first by default; manual order is forgotten on restart |
+| `POST /api/rearm` `{"source_path": "…"}` | Re-arm a parked job: fresh encode, fresh budget, failure record cleared — for a held job this is the release |
 | `POST /api/reencode` `{"output_path": "…"}` | Re-encode a completed job: the source must still exist; a fresh encode atomically replaces the existing output |
 
 Command semantics follow `GLOSSARY.md`. A source that changes mid-encode
 (e.g. a Sonarr upgrade) shows as **re-arming** — *source changed; will
 re-encode once stable* — from the stop until it re-enters the queue,
 instead of vanishing for its stability window; it is deliberately not
-counted as queued. Two restart notes: a cancelled
-job's *remaining* budget is restored like any other failure state
-(ADR 0002) — an unspent budget resumes retrying after a restart, a
-spent one stays parked; and the skipped count is process-lifetime
+counted as queued. Three restart notes: a cancelled job's *remaining*
+budget is restored like any other failure state (ADR 0002) — an unspent
+budget resumes retrying after a restart, a spent one stays parked; a
+**held** job is the one exception (ADR 0004) — it restores as parked
+regardless of its remaining budget, and a source change never releases
+it, only Re-arm does; and the skipped count is process-lifetime
 telemetry, so it resets on restart when the tree is re-evaluated.
 Completions from before this build show their duration as *unknown*
 (the journal entry predates the field).
@@ -182,7 +189,10 @@ An upgrade that lands while the watcher is *stopped* is caught on the next
 startup scan: the journal's recorded fingerprint no longer matches the new
 source, so the file is re-encoded with a fresh attempt budget (and any
 failure record from the old source is cleared). The same fingerprint check
-also re-arms a parked job whose source file changed.
+also re-arms a parked job whose source file changed. A **held** job is the
+exception on both counts (ADR 0004): neither a change report nor a
+fingerprint mismatch releases a hold — the operator said "do not encode
+this until I say," and only the Re-arm command runs it.
 
 ## GPU support
 
