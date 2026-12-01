@@ -1,0 +1,297 @@
+package discovery
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"handbrake-batch/watcher/internal/journal"
+	"handbrake-batch/watcher/internal/queue"
+	"handbrake-batch/watcher/internal/state"
+)
+
+const maxAttempts = 3
+
+var (
+	oldMTime = time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	newMTime = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+)
+
+// fixture wires a planner over temp trees and creates one source file at
+// input/movie.mkv.
+type fixture struct {
+	p          *Planner
+	q          *queue.Queue
+	jrnl       *journal.Journal
+	input      string
+	output     string
+	processing string
+	source     string // input/movie.mkv
+	final      string // output/movie.m4v
+	sidecar    string // output/movie.m4v.failed
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	input, output, processing := t.TempDir(), t.TempDir(), t.TempDir()
+
+	jrnl, err := journal.Open(filepath.Join(output, ".history.jsonl"), 100)
+	if err != nil {
+		t.Fatalf("journal.Open: %v", err)
+	}
+	q := queue.NewQueue()
+	p := New(input, output, processing, maxAttempts, jrnl, q)
+
+	f := &fixture{
+		p: p, q: q, jrnl: jrnl,
+		input:      input,
+		output:     output,
+		processing: processing,
+		source:     filepath.Join(input, "movie.mkv"),
+		final:      filepath.Join(output, "movie.m4v"),
+	}
+	f.sidecar = state.SidecarPath(f.final)
+	f.writeSource(t, "old-content", oldMTime)
+	return f
+}
+
+// writeSource (re)writes the source file with the given content and mtime.
+func (f *fixture) writeSource(t *testing.T, content string, mtime time.Time) {
+	t.Helper()
+	if err := os.WriteFile(f.source, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(f.source, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sourceFingerprint returns the source's current size+mtime.
+func (f *fixture) sourceFingerprint(t *testing.T) (int64, time.Time) {
+	t.Helper()
+	info, err := os.Stat(f.source)
+	if err != nil {
+		t.Fatalf("stat source: %v", err)
+	}
+	return info.Size(), info.ModTime()
+}
+
+// enqueueCurrentCompletion appends a witnessed journal record for the
+// source's current fingerprint, as the worker does after a successful
+// encode.
+func (f *fixture) enqueueCurrentCompletion(t *testing.T) {
+	t.Helper()
+	size, mtime := f.sourceFingerprint(t)
+	if err := f.jrnl.Append(journal.Record{
+		SourcePath:    f.source,
+		OutputPath:    f.final,
+		SourceSize:    size,
+		SourceModTime: mtime,
+		Witnessed:     true,
+	}); err != nil {
+		t.Fatalf("journal.Append: %v", err)
+	}
+}
+
+// plantSidecar writes a .failed sidecar next to the final output.
+func (f *fixture) plantSidecar(t *testing.T, attempts int) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(f.final), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.Save(f.sidecar, &state.FailureRecord{
+		SourcePath: f.source,
+		Attempts:   attempts,
+		LastError:  "boom",
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// makeFinalOutput creates the published output file.
+func (f *fixture) makeFinalOutput(t *testing.T) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(f.final), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.final, []byte("encoded"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// assertNothingEnqueued fails when the queue holds any ready job.
+func (f *fixture) assertNothingEnqueued(t *testing.T) {
+	t.Helper()
+	if job := f.q.Dequeue(); job != nil {
+		t.Fatalf("queue holds %q (attempts=%d); want nothing enqueued", job.SourcePath, job.Attempts)
+	}
+}
+
+func TestOutputName(t *testing.T) {
+	cases := map[string]string{
+		"movie.mkv":        "movie.m4v",
+		"Show/movie.mp4":   "Show/movie.m4v",
+		"a/b.movie.m4v":    "a/b.movie.m4v",
+		"upper.MKV":        "upper.m4v",
+		"no-dot/hello.mkv": "no-dot/hello.m4v",
+	}
+	for in, want := range cases {
+		if got := OutputName(in); got != want {
+			t.Errorf("OutputName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestFreshFileEnqueuesPending(t *testing.T) {
+	f := newFixture(t)
+	f.p.OnStable(f.source)
+
+	job := f.q.Dequeue()
+	if job == nil {
+		t.Fatal("fresh source was not enqueued")
+	}
+	if job.Attempts != 0 || job.Status != queue.StatusRunning {
+		t.Errorf("job = %+v, want a fresh job dequeued as running", job)
+	}
+	// The job encodes into the staging tree, never straight at the final
+	// path — consumers only ever see atomically published files.
+	if want := filepath.Join(f.processing, "movie.m4v"); job.OutputPath != want {
+		t.Errorf("OutputPath = %q, want the staging path %q", job.OutputPath, want)
+	}
+}
+
+func TestSkipOracleSkipsUnchangedSource(t *testing.T) {
+	f := newFixture(t)
+	f.makeFinalOutput(t)
+	f.enqueueCurrentCompletion(t)
+
+	f.p.OnStable(f.source)
+	f.assertNothingEnqueued(t)
+
+	// Repeated reports stay skipped — the decision is stable, not
+	// single-shot.
+	f.p.OnStable(f.source)
+	f.assertNothingEnqueued(t)
+}
+
+func TestPreJournalOutputGetsInferredCompletion(t *testing.T) {
+	f := newFixture(t)
+	f.makeFinalOutput(t)
+
+	f.p.OnStable(f.source)
+	f.assertNothingEnqueued(t)
+
+	rec, ok := f.jrnl.Get(f.final)
+	if !ok {
+		t.Fatal("no inferred completion recorded")
+	}
+	if rec.Witnessed {
+		t.Error("bootstrap entry must be inferred, not witnessed")
+	}
+	size, mtime := f.sourceFingerprint(t)
+	if !rec.Matches(f.source, size, mtime) {
+		t.Errorf("inferred fingerprint does not match the source: %+v", rec)
+	}
+
+	// The second report skips via the now-recorded inferred entry.
+	f.p.OnStable(f.source)
+	f.assertNothingEnqueued(t)
+}
+
+func TestChangedSourceRequeuesFreshAndClearsSidecar(t *testing.T) {
+	f := newFixture(t)
+	f.makeFinalOutput(t)
+	// Witnessed completion against the OLD fingerprint...
+	f.writeSource(t, "old", oldMTime)
+	f.enqueueCurrentCompletion(t)
+	// ...and a stale failure record from a later failed re-encode.
+	f.plantSidecar(t, 2)
+
+	// Sonarr upgrades the file (new size and mtime) while the watcher is
+	// down: no OnChange report ever fires.
+	f.writeSource(t, "newer-bigger-content", newMTime)
+	f.p.OnStable(f.source)
+
+	job := f.q.Dequeue()
+	if job == nil {
+		t.Fatal("changed source was not re-enqueued")
+	}
+	if job.Attempts != 0 {
+		t.Errorf("Attempts = %d on re-encode, want a fresh budget", job.Attempts)
+	}
+	if _, err := os.Stat(f.sidecar); !os.IsNotExist(err) {
+		t.Errorf("sidecar survived the re-arm: %v", err)
+	}
+}
+
+func TestSidecarRestoresAttemptBudget(t *testing.T) {
+	f := newFixture(t)
+	f.plantSidecar(t, 2)
+
+	f.p.OnStable(f.source)
+	job := f.q.Dequeue()
+	if job == nil {
+		t.Fatal("failed job was not restored to the queue")
+	}
+	if job.Attempts != 2 {
+		t.Errorf("Attempts = %d, want 2 preserved from the sidecar", job.Attempts)
+	}
+	if job.LastError != "boom" {
+		t.Errorf("LastError = %q, want the sidecar's", job.LastError)
+	}
+}
+
+func TestSpentSidecarRestoresParked(t *testing.T) {
+	f := newFixture(t)
+	f.plantSidecar(t, maxAttempts)
+
+	f.p.OnStable(f.source)
+	f.assertNothingEnqueued(t)
+	if !f.q.IsParked(f.source) {
+		t.Error("spent sidecar did not restore the job as parked")
+	}
+
+	// An unchanged source must not revive it.
+	f.p.OnStable(f.source)
+	if !f.q.IsParked(f.source) {
+		t.Error("repeated report revived a parked job; only re-arm may")
+	}
+}
+
+func TestOnChangeMarkReArmsParkedJob(t *testing.T) {
+	f := newFixture(t)
+	f.plantSidecar(t, maxAttempts)
+	f.p.OnStable(f.source)
+	if !f.q.IsParked(f.source) {
+		t.Fatal("setup: job did not restore as parked")
+	}
+
+	// The source changes (Sonarr upgrade); the poller reports it.
+	f.p.OnChange(f.source)
+	f.writeSource(t, "newer-content", newMTime)
+	f.p.OnStable(f.source)
+
+	job := f.q.Dequeue()
+	if job == nil {
+		t.Fatal("re-arm did not revive the parked job")
+	}
+	if job.Attempts != 0 {
+		t.Errorf("Attempts = %d after re-arm, want a fresh budget", job.Attempts)
+	}
+	if f.q.IsParked(f.source) {
+		t.Error("re-arm left the job parked as well as enqueued")
+	}
+	if _, err := os.Stat(f.sidecar); !os.IsNotExist(err) {
+		t.Errorf("sidecar survived the re-arm: %v", err)
+	}
+}
+
+func TestVanishedSourceIsDroppedQuietly(t *testing.T) {
+	f := newFixture(t)
+	if err := os.Remove(f.source); err != nil {
+		t.Fatal(err)
+	}
+	f.p.OnStable(f.source)
+	f.assertNothingEnqueued(t)
+}

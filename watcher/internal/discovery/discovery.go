@@ -1,0 +1,176 @@
+// Package discovery owns the durable-state decision tree of
+// docs/adr/0002: what happens to a file the poller reports as stable.
+// Every stable file is classified exactly once per report —
+//
+//	skip        final output exists and the journal's recorded source
+//	            fingerprint matches → already encoded, do nothing
+//	inferred    final output exists but no journal entry (encoded before
+//	            the journal existed) → record an inferred completion and
+//	            skip once; its next encode upgrades the entry to witnessed
+//	restore     a .failed sidecar exists → re-enter the queue with the
+//	            recorded attempt budget, or parked if it is spent
+//	re-arm      the source changed since the job was last seen — via the
+//	            poller's change report or a journal fingerprint mismatch
+//	            (an upgrade that landed while the watcher was down) →
+//	            fresh encode, fresh budget, sidecar cleared
+//	fresh       none of the above → enqueue as a new job
+//
+// The planner is the single seam between the poller and the queue; the
+// queue never learns about the filesystem, and the poller never learns
+// about durability.
+package discovery
+
+import (
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"handbrake-batch/watcher/internal/journal"
+	"handbrake-batch/watcher/internal/queue"
+	"handbrake-batch/watcher/internal/state"
+)
+
+// Planner applies the durable-state rules for one watched input tree.
+// The zero value is not usable; call New.
+type Planner struct {
+	inputDir      string
+	outputDir     string
+	processingDir string
+	maxAttempts   int
+	journal       *journal.Journal
+	queue         *queue.Queue
+
+	mu     sync.Mutex
+	rearms map[string]bool // source paths whose next stable report re-arms
+}
+
+// New creates a Planner. inputDir/outputDir/processingDir mirror the
+// watcher config; maxAttempts is the job failure budget; jrnl is the
+// completion journal; q is the shared job queue.
+func New(inputDir, outputDir, processingDir string, maxAttempts int, jrnl *journal.Journal, q *queue.Queue) *Planner {
+	return &Planner{
+		inputDir:      inputDir,
+		outputDir:     outputDir,
+		processingDir: processingDir,
+		maxAttempts:   maxAttempts,
+		journal:       jrnl,
+		queue:         q,
+		rearms:        make(map[string]bool),
+	}
+}
+
+// OutputName maps an input-relative path to its mirrored output name by
+// replacing the extension with .m4v ("Show/movie.mkv" →
+// "Show/movie.m4v"). Shared with the watcher so the staging path, final
+// path, and journal keys can never drift apart.
+func OutputName(rel string) string {
+	return strings.TrimSuffix(rel, filepath.Ext(rel)) + ".m4v"
+}
+
+// OnChange records that a source file changed on disk. Its next stable
+// report re-arms the job: a fresh encode with a fresh attempt budget
+// (GLOSSARY: re-arm). The poller calls this for every observed change of
+// a tracked media file; the watcher additionally uses the same event to
+// stop any in-flight encode of the file.
+func (p *Planner) OnChange(sourcePath string) {
+	p.mu.Lock()
+	p.rearms[sourcePath] = true
+	p.mu.Unlock()
+}
+
+// takeRearm consumes a pending re-arm mark, if any.
+func (p *Planner) takeRearm(sourcePath string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.rearms[sourcePath] {
+		delete(p.rearms, sourcePath)
+		return true
+	}
+	return false
+}
+
+// OnStable applies the durable-state decision tree to one stable file
+// and enqueues, restores, re-arms, or skips it accordingly.
+func (p *Planner) OnStable(sourcePath string) {
+	rel, relErr := filepath.Rel(p.inputDir, sourcePath)
+	if relErr != nil {
+		rel = sourcePath
+	}
+	final := filepath.Join(p.outputDir, OutputName(rel))
+	processing := filepath.Join(p.processingDir, OutputName(rel))
+
+	rearm := p.takeRearm(sourcePath)
+
+	info, statErr := os.Stat(sourcePath)
+	if statErr != nil {
+		// Vanished between the poller's report and now. Nothing to
+		// decide; the poller re-reports if it returns changed.
+		return
+	}
+
+	// Skip oracle: a final output that exists is authoritative, if the
+	// journal can vouch that the source is unchanged since its encode.
+	if _, err := os.Stat(final); err == nil {
+		rec, ok := p.journal.Get(final)
+		switch {
+		case ok && rec.Matches(sourcePath, info.Size(), info.ModTime()):
+			log.Printf("skip: output exists and source unchanged since its encode: file=%s output=%s",
+				sourcePath, final)
+			return
+		case !ok:
+			// The output predates the journal (ADR 0002 inferred
+			// completion): nothing can contradict the current source
+			// state, so record it and skip once. The entry becomes a
+			// witnessed completion on this file's next encode.
+			if err := p.journal.Append(journal.Record{
+				SourcePath:    sourcePath,
+				OutputPath:    final,
+				SourceSize:    info.Size(),
+				SourceModTime: info.ModTime(),
+				Witnessed:     false,
+			}); err != nil {
+				log.Printf("warning: recording inferred completion failed: file=%s err=%v", sourcePath, err)
+			}
+			log.Printf("skip: output predates journal, recording inferred completion: file=%s output=%s",
+				sourcePath, final)
+			return
+		default:
+			// Fingerprint mismatch: the source changed since its last
+			// encode — e.g. a Sonarr quality upgrade, possibly while the
+			// watcher was down, in which case no change report ever
+			// fired. Re-encode the newer file with a fresh budget.
+			log.Printf("re-encode: source changed since its recorded encode: file=%s output=%s", sourcePath, final)
+			rearm = true
+		}
+	}
+
+	if rearm {
+		// No failure record survives against the new source: re-arm
+		// clears the sidecar alongside the attempt budget.
+		if err := state.Remove(state.SidecarPath(final)); err != nil {
+			log.Printf("warning: clearing sidecar on re-arm failed: file=%s err=%v", sourcePath, err)
+		}
+		p.queue.Enqueue(sourcePath, processing, rel, true)
+		return
+	}
+
+	// Sidecar restore (ADR 0002): a job that failed in a previous run
+	// keeps its attempt budget; a spent budget stays parked. Backoff
+	// timers start fresh after a restart by design.
+	sidecar := state.SidecarPath(final)
+	if rec, err := state.Load(sidecar); err == nil {
+		p.queue.RestoreFailed(sourcePath, processing, rel, rec.Attempts, rec.LastError, p.maxAttempts)
+		if rec.Attempts >= p.maxAttempts {
+			log.Printf("restored parked job: file=%s attempts=%d last_error=%q", sourcePath, rec.Attempts, rec.LastError)
+		} else {
+			log.Printf("restored failed job: file=%s attempts=%d", sourcePath, rec.Attempts)
+		}
+		return
+	} else if !os.IsNotExist(err) {
+		log.Printf("warning: unreadable sidecar treated as absent: file=%s err=%v", sourcePath, err)
+	}
+
+	p.queue.Enqueue(sourcePath, processing, rel, false)
+}
