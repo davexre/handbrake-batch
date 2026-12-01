@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"handbrake-batch/watcher/internal/api"
 	"handbrake-batch/watcher/internal/config"
 	"handbrake-batch/watcher/internal/discovery"
 	"handbrake-batch/watcher/internal/encode"
@@ -32,7 +35,7 @@ var (
 // changes: the startup log line shows it, so `docker compose logs` always
 // reveals which code the container is actually running (the image is only
 // refreshed on an explicit `docker compose build` / `up --build`).
-const buildVersion = "2026-12-01-durable-state"
+const buildVersion = "2026-12-01-web-ui"
 
 func main() {
 	flag.Parse()
@@ -51,8 +54,8 @@ func main() {
 		cfg.DryRun = true
 	}
 
-	log.Printf("starting handbrake-batch watcher: build=%s input=%s output=%s preset=%s max_jobs=%d stability_sec=%d max_attempts=%d",
-		buildVersion, cfg.InputDir, cfg.OutputDir, cfg.PresetFile, cfg.MaxJobs, cfg.StabilitySec, cfg.MaxAttempts)
+	log.Printf("starting handbrake-batch watcher: build=%s input=%s output=%s preset=%s max_jobs=%d stability_sec=%d max_attempts=%d api_port=%d",
+		buildVersion, cfg.InputDir, cfg.OutputDir, cfg.PresetFile, cfg.MaxJobs, cfg.StabilitySec, cfg.MaxAttempts, cfg.APIPort)
 
 	// hbbatch set umask 002 so created files stayed group-writable, matching
 	// the 0o775 directory permissions used throughout. The watcher inherits
@@ -125,6 +128,30 @@ func main() {
 		go worker(i, q, enc, cfg, workerStop, &wg, tracker, jrnl)
 	}
 
+	// The dashboard and HTTP API (ADR 0003): stdlib net/http composing
+	// the owning packages — queue, journal, tracker, planner. It is an
+	// observer with commands attached, never on the encode path: a
+	// port conflict or a client bug logs and leaves encoding untouched.
+	// There is no auth by decision; the LAN is the trust boundary.
+	apiSrv := &http.Server{
+		Addr: fmt.Sprintf(":%d", cfg.APIPort),
+		Handler: api.New(api.Deps{
+			Queue:         q,
+			Journal:       jrnl,
+			Inflight:      tracker,
+			Planner:       planner,
+			InputDir:      cfg.InputDir,
+			OutputDir:     cfg.OutputDir,
+			ProcessingDir: processingDir,
+		}).Handler(),
+	}
+	go func() {
+		log.Printf("dashboard listening on %s (no auth — LAN-only, ADR 0003)", apiSrv.Addr)
+		if err := apiSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("warning: dashboard server exited, encoding continues: %v", err)
+		}
+	}()
+
 	heartbeatPath := filepath.Join(cfg.OutputDir, ".heartbeat")
 	// The heartbeat is refreshed by the poller's polling loop each iteration
 	// (see poller.Run), so its freshness proves the discovery pipeline is
@@ -159,6 +186,16 @@ func main() {
 	case <-done:
 	case <-time.After(cfg.ShutdownGrace):
 		log.Printf("shutdown grace exceeded, forcing stop")
+	}
+
+	// The dashboard is an observer: stop it after the encode drain (an
+	// operator can watch the drain live until then) and never let its
+	// shutdown hold the process — a bounded timeout closes the SSE
+	// connections.
+	apiShutdownCtx, cancelAPIShutdown := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelAPIShutdown()
+	if err := apiSrv.Shutdown(apiShutdownCtx); err != nil {
+		log.Printf("warning: dashboard shutdown: %v", err)
 	}
 
 	if err := <-pollerDone; err != nil && err != context.Canceled {
@@ -259,6 +296,11 @@ func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 	}, cancel)
 	defer tracker.Finish(job.SourcePath)
 
+	// Encode duration for the dashboard metrics (ADR 0003): stamped
+	// into the journal record at completion. Additive — entries that
+	// predate it read zero, which the dashboard shows as unknown.
+	startedAt := time.Now()
+
 	result, err := enc.Encode(jobCtx, job.SourcePath, job.OutputPath, func(pct float64) {
 		tracker.SetProgress(job.SourcePath, pct)
 	})
@@ -328,6 +370,7 @@ func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 			SourceSize:    srcSize,
 			SourceModTime: srcModTime,
 			Witnessed:     true,
+			DurationMs:    time.Since(startedAt).Milliseconds(),
 		}); err != nil {
 			log.Printf("warning: journaling completion failed: file=%s err=%v", job.SourcePath, err)
 		}
