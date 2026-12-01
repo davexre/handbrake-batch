@@ -75,6 +75,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/cancel", s.serveCancel)
 	mux.HandleFunc("POST /api/rearm", s.serveRearm)
 	mux.HandleFunc("POST /api/reencode", s.serveReencode)
+	mux.HandleFunc("POST /api/hold", s.serveHold)
+	mux.HandleFunc("POST /api/reorder", s.serveReorder)
 	return mux
 }
 
@@ -156,6 +158,10 @@ func (s *Server) frame() frame {
 		f.Rearming = append(f.Rearming, rearmView{SourcePath: source})
 	}
 
+	// Queued renders in dequeue order — FIFO by age with manual moves
+	// applied (ADR 0004) — so the page's up/down buttons operate on
+	// exactly the order the workers honor.
+	pending := make([]queue.Job, 0, len(ready))
 	for _, job := range ready {
 		switch job.Status {
 		case queue.StatusRunning:
@@ -166,13 +172,17 @@ func (s *Server) frame() frame {
 			}
 			f.Running = append(f.Running, view)
 		case queue.StatusPending:
-			f.Queued = append(f.Queued, jobView{
-				SourcePath: job.SourcePath,
-				Attempts:   job.Attempts,
-				LastError:  job.LastError,
-				CreatedAt:  job.CreatedAt / int64(time.Second),
-			})
+			pending = append(pending, job)
 		}
+	}
+	sort.Slice(pending, func(i, j int) bool { return pending[i].EnqueueSeq < pending[j].EnqueueSeq })
+	for _, job := range pending {
+		f.Queued = append(f.Queued, jobView{
+			SourcePath: job.SourcePath,
+			Attempts:   job.Attempts,
+			LastError:  job.LastError,
+			CreatedAt:  job.CreatedAt / int64(time.Second),
+		})
 	}
 	for _, job := range parked {
 		f.Parked = append(f.Parked, jobView{
@@ -188,9 +198,9 @@ func (s *Server) frame() frame {
 	f.Counts.Rearming = len(f.Rearming)
 	f.Counts.Parked = len(f.Parked)
 	sort.Slice(f.Running, func(i, j int) bool { return f.Running[i].SourcePath < f.Running[j].SourcePath })
-	sort.Slice(f.Queued, func(i, j int) bool { return f.Queued[i].CreatedAt < f.Queued[j].CreatedAt })
 	sort.Slice(f.Parked, func(i, j int) bool { return f.Parked[i].SourcePath < f.Parked[j].SourcePath })
-	// Rearming comes pre-sorted from the planner.
+	// Rearming comes pre-sorted from the planner; queued was built in
+	// seq order above.
 	return f
 }
 
@@ -281,6 +291,76 @@ func (s *Server) serveHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 // --- Queue commands ---
+
+// holdReason is the durable marker and the parked list's display reason
+// for an operator Hold (ADR 0004). Written here, read everywhere else
+// from the sidecar — one home.
+const holdReason = "held by operator"
+
+// serveHold parks a pending job without spending an attempt (ADR 0004:
+// Hold — "do not encode this until I say") and writes the durable
+// half: the held sidecar that outlasts restarts and blocks re-arm. The
+// parked list shows the reason; the existing Re-arm releases by
+// removing the sidecar.
+func (s *Server) serveHold(w http.ResponseWriter, r *http.Request) {
+	var body sourcePathBody
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	job, ok := s.deps.Queue.MarkHeld(body.SourcePath, holdReason)
+	if !ok {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": "not a queued job — running encodes take Cancel; parked jobs are already parked",
+		})
+		return
+	}
+	rel := discovery.RelativePath(s.deps.InputDir, body.SourcePath)
+	final := discovery.FinalOutputPath(s.deps.OutputDir, rel)
+	if err := state.Save(state.SidecarPath(final), &state.FailureRecord{
+		SourcePath: body.SourcePath,
+		Attempts:   job.Attempts,
+		LastError:  holdReason,
+		LastFailed: state.Now().Format(time.RFC3339),
+		Held:       true,
+	}); err != nil {
+		log.Printf("warning: writing held sidecar failed: file=%s err=%v", body.SourcePath, err)
+	}
+	log.Printf("hold by operator command: file=%s attempts=%d", body.SourcePath, job.Attempts)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "held"})
+}
+
+// reorderBody is the manual-ordering command: a queued job and where
+// it goes.
+type reorderBody struct {
+	SourcePath string `json:"source_path"`
+	Direction  string `json:"direction"` // "up" | "down"
+}
+
+// serveReorder moves a queued job within the FIFO order (ADR 0004).
+// Direction-based so the buttons stay trivial; a future drag handle
+// posts the same route.
+func (s *Server) serveReorder(w http.ResponseWriter, r *http.Request) {
+	var body reorderBody
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	var moved bool
+	switch body.Direction {
+	case "up":
+		moved = s.deps.Queue.MoveUp(body.SourcePath)
+	case "down":
+		moved = s.deps.Queue.MoveDown(body.SourcePath)
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "direction must be \"up\" or \"down\""})
+		return
+	}
+	if !moved {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such queued job, or already at that end"})
+		return
+	}
+	log.Printf("reorder by operator command: file=%s direction=%s", body.SourcePath, body.Direction)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "moved"})
+}
 
 func (s *Server) servePause(w http.ResponseWriter, r *http.Request) {
 	s.deps.Queue.Pause()

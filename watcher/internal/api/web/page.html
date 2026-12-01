@@ -174,10 +174,14 @@ function render(f) {
       <span class="meta">source changed; will re-encode once stable</span>
     </div></div>`).join("") : '<div class="empty">nothing re-arming</div>';
 
-  $("queued").innerHTML = f.queued.length ? f.queued.map(j => `
+  $("queued").innerHTML = f.queued.length ? f.queued.map((j, i, all) => `
     <li><div class="row">
       <span class="name">${esc(base(j.source_path))}</span>
       ${j.attempts ? `<span class="meta">attempt ${j.attempts + 1}</span>` : ""}
+      <span class="spacer"></span>
+      <button ${i === 0 ? "disabled" : ""} title="Encode earlier" onclick="post('/api/reorder', {source_path: '${esc(j.source_path)}', direction: 'up'})">&#9650;</button>
+      <button ${i === all.length - 1 ? "disabled" : ""} title="Encode later" onclick="post('/api/reorder', {source_path: '${esc(j.source_path)}', direction: 'down'})">&#9660;</button>
+      <button onclick="post('/api/hold', {source_path: '${esc(j.source_path)}'})">Hold</button>
     </div></li>`).join("") : '<li class="empty">queue is empty</li>';
 
   $("parked").innerHTML = f.parked.length ? f.parked.map(j => `
