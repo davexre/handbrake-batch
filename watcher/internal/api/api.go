@@ -91,22 +91,35 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
 }
 
 // frame is the dashboard's whole world in one JSON object: the pause
-// flag, the four metrics counts, and the queue split by status with
-// live progress joined in. /api/queue returns it once and /api/progress
-// streams it every second — one derivation, both transports.
+// flag, the five metrics counts, and the queue split by status with
+// live progress joined in — plus sources re-arming after a change.
+// /api/queue returns it once and /api/progress streams it every second
+// — one derivation, both transports.
 type frame struct {
-	Paused  bool          `json:"paused"`
-	Counts  counts        `json:"counts"`
-	Running []runView     `json:"running"`
-	Queued  []jobView     `json:"queued"`
-	Parked  []jobView     `json:"parked"`
+	Paused   bool        `json:"paused"`
+	Counts   counts      `json:"counts"`
+	Running  []runView    `json:"running"`
+	Rearming []rearmView `json:"rearming"`
+	Queued   []jobView    `json:"queued"`
+	Parked   []jobView    `json:"parked"`
 }
 
 type counts struct {
-	Queued  int   `json:"queued"`
-	Running int   `json:"running"`
-	Parked  int   `json:"parked"`
-	Skipped int64 `json:"skipped"`
+	Queued   int   `json:"queued"`
+	Running  int   `json:"running"`
+	Rearming int   `json:"rearming"`
+	Parked   int   `json:"parked"`
+	Skipped  int64 `json:"skipped"`
+}
+
+// rearmView is a source with an unconsumed re-arm mark: it changed on
+// disk (e.g. a Sonarr quality upgrade, possibly mid-encode) and will
+// re-enter the queue with a fresh budget once it re-stabilizes. The
+// planner owns the marks; this view exists so the watcher's
+// "will re-process once stable" promise has a surface beyond the
+// console log.
+type rearmView struct {
+	SourcePath string `json:"source_path"`
 }
 
 // runView is one in-flight encode: the queue's running status joined
@@ -131,11 +144,16 @@ type jobView struct {
 func (s *Server) frame() frame {
 	ready, parked := s.deps.Queue.Snapshot()
 	f := frame{
-		Paused:  s.deps.Queue.Paused(),
-		Counts:  counts{Skipped: s.deps.Planner.SkipCount()},
-		Running: []runView{},
-		Queued:  []jobView{},
-		Parked:  []jobView{},
+		Paused:   s.deps.Queue.Paused(),
+		Counts:   counts{Skipped: s.deps.Planner.SkipCount()},
+		Running:  []runView{},
+		Rearming: []rearmView{},
+		Queued:   []jobView{},
+		Parked:   []jobView{},
+	}
+
+	for _, source := range s.deps.Planner.PendingRearms() {
+		f.Rearming = append(f.Rearming, rearmView{SourcePath: source})
 	}
 
 	for _, job := range ready {
@@ -167,10 +185,12 @@ func (s *Server) frame() frame {
 
 	f.Counts.Queued = len(f.Queued)
 	f.Counts.Running = len(f.Running)
+	f.Counts.Rearming = len(f.Rearming)
 	f.Counts.Parked = len(f.Parked)
 	sort.Slice(f.Running, func(i, j int) bool { return f.Running[i].SourcePath < f.Running[j].SourcePath })
 	sort.Slice(f.Queued, func(i, j int) bool { return f.Queued[i].CreatedAt < f.Queued[j].CreatedAt })
 	sort.Slice(f.Parked, func(i, j int) bool { return f.Parked[i].SourcePath < f.Parked[j].SourcePath })
+	// Rearming comes pre-sorted from the planner.
 	return f
 }
 
