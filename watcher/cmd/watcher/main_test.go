@@ -5,13 +5,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"handbrake-batch/watcher/internal/config"
 	"handbrake-batch/watcher/internal/discovery"
 	"handbrake-batch/watcher/internal/encode"
+	"handbrake-batch/watcher/internal/inflight"
 	"handbrake-batch/watcher/internal/journal"
 	"handbrake-batch/watcher/internal/queue"
 	"handbrake-batch/watcher/internal/state"
@@ -134,8 +134,6 @@ func TestRunJobSuccessJournalsAndSkipsAfterRestart(t *testing.T) {
 	enc := newTestEncoder(t, fakeHandBrakeWriting(t, 0))
 	processing := processingPathFor(t, cfg, source)
 	stop := make(chan struct{})
-	inFlight := make(map[string]*encodeInFlight)
-	var inFlightMu sync.Mutex
 
 	// The job as the planner would enqueue it.
 	q.Enqueue(source, processing, "movie.mkv", false)
@@ -153,7 +151,7 @@ func TestRunJobSuccessJournalsAndSkipsAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	runJob(0, q, enc, cfg, stop, job, inFlight, &inFlightMu, jrnl)
+	runJob(0, q, enc, cfg, stop, job, inflight.New(), jrnl)
 
 	// Published: the staging file moved to the final path.
 	if _, err := os.Stat(final); err != nil {
@@ -211,13 +209,11 @@ func TestRunJobFailureWritesSidecarAtFinalPath(t *testing.T) {
 	enc := newTestEncoder(t, hb)
 	processing := processingPathFor(t, cfg, source)
 	stop := make(chan struct{})
-	inFlight := make(map[string]*encodeInFlight)
-	var inFlightMu sync.Mutex
 
 	q.Enqueue(source, processing, "movie.mkv", false)
 	job := q.Dequeue()
 
-	runJob(0, q, enc, cfg, stop, job, inFlight, &inFlightMu, jrnl)
+	runJob(0, q, enc, cfg, stop, job, inflight.New(), jrnl)
 
 	if !q.IsParked(source) {
 		t.Fatal("job not parked after spending its attempt budget")
@@ -260,36 +256,34 @@ func TestRunJobSourceChangeCancelWritesNoSidecar(t *testing.T) {
 	enc := newTestEncoder(t, fakeHandBrakeHanging(t))
 	processing := processingPathFor(t, cfg, source)
 	stop := make(chan struct{})
-	inFlight := make(map[string]*encodeInFlight)
-	var inFlightMu sync.Mutex
+	tracker := inflight.New()
 
 	q.Enqueue(source, processing, "movie.mkv", false)
 	job := q.Dequeue()
 
 	done := make(chan struct{})
 	go func() {
-		runJob(0, q, enc, cfg, stop, job, inFlight, &inFlightMu, jrnl)
+		runJob(0, q, enc, cfg, stop, job, tracker, jrnl)
 		close(done)
 	}()
 
-	// Wait for the encode to register, then cancel it as onChange would
+	// Wait for the encode to register, then stop it as onChange would
 	// for a source-file change (Sonarr upgrade mid-encode).
 	deadline := time.Now().Add(10 * time.Second)
-	var inf *encodeInFlight
+	registered := false
 	for time.Now().Before(deadline) {
-		inFlightMu.Lock()
-		entry, ok := inFlight[source]
-		inFlightMu.Unlock()
-		if ok {
-			inf = entry
+		if _, ok := tracker.Get(source); ok {
+			registered = true
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if inf == nil {
+	if !registered {
 		t.Fatal("encode never registered as in-flight")
 	}
-	inf.cancel()
+	if !tracker.Stop(source) {
+		t.Fatal("tracker.Stop reported no running encode")
+	}
 
 	select {
 	case <-done:
@@ -310,5 +304,85 @@ func TestRunJobSourceChangeCancelWritesNoSidecar(t *testing.T) {
 	}
 	if _, err := os.Stat(processing); !os.IsNotExist(err) {
 		t.Errorf("partial staging output survived the cancel: %v", err)
+	}
+}
+
+func TestRunJobOperatorCancelParksWithAttemptsPreserved(t *testing.T) {
+	cfg, q, jrnl, source, final := stage(t, 5)
+	enc := newTestEncoder(t, fakeHandBrakeHanging(t))
+	processing := processingPathFor(t, cfg, source)
+	stop := make(chan struct{})
+	tracker := inflight.New()
+
+	// A partially-spent history: two failures before this run, so that
+	// "attempts preserved" is observable — a cancel must neither spend
+	// nor reset the budget (GLOSSARY: Cancel).
+	q.RestoreFailed(source, processing, "movie.mkv", 2, "earlier failure", cfg.MaxAttempts)
+	job := q.Dequeue()
+
+	done := make(chan struct{})
+	go func() {
+		runJob(0, q, enc, cfg, stop, job, tracker, jrnl)
+		close(done)
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	registered := false
+	for time.Now().Before(deadline) {
+		if _, ok := tracker.Get(source); ok {
+			registered = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !registered {
+		t.Fatal("encode never registered as in-flight")
+	}
+	if !tracker.Cancel(source) {
+		t.Fatal("tracker.Cancel reported no running encode")
+	}
+
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("runJob did not return after the operator cancel")
+	}
+
+	// Parked with the budget preserved — not incremented, not reset.
+	if !q.IsParked(source) {
+		t.Fatal("operator cancel did not park the job")
+	}
+	_, parked := q.Snapshot()
+	if len(parked) != 1 || parked[0].Attempts != 2 {
+		t.Fatalf("parked snapshot = %+v, want attempts preserved at 2", parked)
+	}
+	if parked[0].LastError != "cancelled by operator" {
+		t.Errorf("LastError = %q, want the cancel reason", parked[0].LastError)
+	}
+
+	// The parked state is durable: the sidecar carries the budget, so a
+	// restart restores it (spent → parked, partial → retrying).
+	rec, err := state.Load(state.SidecarPath(final))
+	if err != nil {
+		t.Fatalf("no sidecar after an operator cancel: %v", err)
+	}
+	if rec.Attempts != 2 {
+		t.Errorf("sidecar attempts = %d, want the preserved budget (2)", rec.Attempts)
+	}
+
+	// Not a completion: no journal entry, no partial output left behind.
+	if _, ok := jrnl.Get(final); ok {
+		t.Error("cancel journaled a completion")
+	}
+	if _, err := os.Stat(processing); !os.IsNotExist(err) {
+		t.Errorf("partial staging output survived the cancel: %v", err)
+	}
+
+	// Re-armable: the dashboard's re-arm gives the job a fresh budget.
+	if !q.Rearm(source) {
+		t.Fatal("cancelled job is not re-armable")
+	}
+	if job := q.Dequeue(); job == nil {
+		t.Fatal("re-armed job did not dequeue")
 	}
 }
