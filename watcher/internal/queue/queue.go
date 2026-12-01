@@ -48,7 +48,10 @@ func NewQueue() *Queue {
 
 // Enqueue adds or updates a job. If the job already exists (by source path),
 // its output/relative paths are refreshed. Attempt count is preserved unless
-// reset is true (used for re-arm).
+// reset is true (used for re-arm). A reset also claims the entry for a fresh
+// cycle: if the entry is mid-encode (the source-change cancel case), it
+// flips back to pending immediately — the dying worker's teardown must not
+// consume the fresh cycle when it catches up.
 func (q *Queue) Enqueue(sourcePath, outputPath, relativePath string, reset bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -59,6 +62,7 @@ func (q *Queue) Enqueue(sourcePath, outputPath, relativePath string, reset bool)
 		if reset {
 			existing.Attempts = 0
 			existing.LastError = ""
+			existing.Status = StatusPending
 		}
 		return
 	}
@@ -106,11 +110,17 @@ func (q *Queue) Dequeue() *Job {
 	return nil
 }
 
-// MarkDone removes a job from the ready set (successfully encoded).
+// MarkDone removes this job — a RUNNING entry — from the ready set
+// (successfully encoded, skipped, or cancelled by a source change). A
+// pending entry for the same source survives: the source-change cancel
+// teardown can complete after the poller has already re-armed the file,
+// and the fresh cycle must not be deleted by the old job's exit.
 func (q *Queue) MarkDone(sourcePath string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	delete(q.ready, sourcePath)
+	if job, ok := q.ready[sourcePath]; ok && job.Status == StatusRunning {
+		delete(q.ready, sourcePath)
+	}
 }
 
 // MarkFailed increments the attempt count. If attempts >= maxAttempts, the

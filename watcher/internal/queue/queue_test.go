@@ -187,6 +187,54 @@ func TestMarkCancelledParksWithoutSpendingAttempts(t *testing.T) {
 	}
 }
 
+func TestSourceChangeRearmSurvivesTheCancelTeardown(t *testing.T) {
+	// The race the dashboard soak exposed: the poller re-arms a changed
+	// file while the old job's cancelled encode is still winding down,
+	// and the teardown then removed the fresh cycle from the queue —
+	// the file vanished from every surface until some later filesystem
+	// event re-marked it.
+	q := NewQueue()
+	q.Enqueue("/in/a.mkv", "/proc/a.m4v", "a.mkv", false)
+	jobAt(t, q) // running
+
+	// The re-arm enqueue lands first (stability window elapsed before
+	// the killed process finished reporting).
+	q.Enqueue("/in/a.mkv", "/proc/a.m4v", "a.mkv", true)
+
+	// Then the old job's teardown.
+	q.MarkDone("/in/a.mkv")
+
+	// The fresh cycle survives the old job's exit: pending, dequeuable,
+	// fresh budget.
+	ready, _ := q.Snapshot()
+	if len(ready) != 1 || ready[0].Status != StatusPending {
+		t.Fatalf("ready after the teardown = %+v, want the re-armed job pending", ready)
+	}
+	if job := q.Dequeue(); job == nil || job.Attempts != 0 {
+		t.Fatalf("re-armed job = %+v, want dequeuable with a fresh budget", job)
+	}
+}
+
+func TestMarkDoneRemovesOnlyTheRunningEntry(t *testing.T) {
+	q := NewQueue()
+	q.Enqueue("/in/a.mkv", "/proc/a.m4v", "a.mkv", false)
+	q.Enqueue("/in/b.mkv", "/proc/b.m4v", "b.mkv", false)
+	jobAt(t, q) // a.mkv running; b.mkv pending
+
+	// A pending entry is not a running job's teardown to remove.
+	q.MarkDone("/in/b.mkv")
+	if q.Length() != 2 {
+		t.Fatalf("Length = %d after MarkDone of a pending job, want 2", q.Length())
+	}
+
+	// The running one goes.
+	q.MarkDone("/in/a.mkv")
+	ready, _ := q.Snapshot()
+	if len(ready) != 1 || ready[0].SourcePath != "/in/b.mkv" {
+		t.Fatalf("ready = %+v, want only the pending b.mkv", ready)
+	}
+}
+
 func TestSnapshotReturnsCopiesSplitBySet(t *testing.T) {
 	q := NewQueue()
 	q.Enqueue("/in/a.mkv", "/proc/a.m4v", "a.mkv", false)
