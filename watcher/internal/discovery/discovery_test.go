@@ -295,3 +295,52 @@ func TestVanishedSourceIsDroppedQuietly(t *testing.T) {
 	f.p.OnStable(f.source)
 	f.assertNothingEnqueued(t)
 }
+
+func TestFinalAndProcessingOutputPaths(t *testing.T) {
+	if got := FinalOutputPath("/output", "Show/movie.mkv"); got != filepath.Join("/output", "Show", "movie.m4v") {
+		t.Errorf("FinalOutputPath = %q", got)
+	}
+	if got := ProcessingOutputPath("/output/.processing", "Show/movie.mkv"); got != filepath.Join("/output/.processing", "Show", "movie.m4v") {
+		t.Errorf("ProcessingOutputPath = %q", got)
+	}
+}
+
+func TestSkipCountCountsBothSkipBranches(t *testing.T) {
+	// Fingerprint-match skip: output exists and the journal vouches.
+	f := newFixture(t)
+	f.enqueueCurrentCompletion(t)
+	if err := os.WriteFile(f.final, []byte("out"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.p.OnStable(f.source)
+	if got := f.p.SkipCount(); got != 1 {
+		t.Fatalf("SkipCount = %d after a fingerprint-match skip, want 1", got)
+	}
+
+	// A re-report of the same file skips again — the counter is
+	// cumulative telemetry, not a set of skipped files.
+	f.p.OnStable(f.source)
+	if got := f.p.SkipCount(); got != 2 {
+		t.Fatalf("SkipCount = %d after a repeated skip, want 2", got)
+	}
+
+	// Inferred-completion skip: output exists, journal has no entry.
+	f2 := newFixture(t)
+	if err := os.WriteFile(f2.final, []byte("pre-journal output"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f2.p.OnStable(f2.source)
+	if got := f2.p.SkipCount(); got != 1 {
+		t.Fatalf("SkipCount = %d after an inferred-completion skip, want 1", got)
+	}
+
+	// Enqueues and restores are not skips.
+	f3 := newFixture(t)
+	f3.p.OnStable(f3.source)
+	if got := f3.p.SkipCount(); got != 0 {
+		t.Fatalf("SkipCount = %d after a fresh enqueue, want 0", got)
+	}
+	if f3.q.Dequeue() == nil {
+		t.Fatal("fresh file did not enqueue")
+	}
+}
