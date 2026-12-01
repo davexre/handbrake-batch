@@ -12,13 +12,17 @@ import (
 // copy — docs/adr/0002), so it survives the atomic publish and is the
 // durable record of a job's failure budget across restarts. SourcePath
 // makes the record self-describing; the restoring side rediscovers the
-// source via the poller, but humans and the future dashboard read it
-// here.
+// source via the poller, but humans and the dashboard read it here.
 type FailureRecord struct {
 	SourcePath string `json:"source_path"`
 	Attempts   int    `json:"attempts"`
 	LastError  string `json:"last_error"`
 	LastFailed string `json:"last_failed"` // RFC3339
+	// Held marks an operator Hold (ADR 0004): the job stays parked
+	// regardless of budget, survives restarts, and blocks re-arm —
+	// only an explicit Re-arm clears it, which removes the sidecar
+	// entirely. Additive: pre-existing sidecars read as unheld.
+	Held bool `json:"held,omitempty"`
 }
 
 // SidecarPath returns the .failed sidecar path for a given output path.
