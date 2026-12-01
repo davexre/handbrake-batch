@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"handbrake-batch/watcher/internal/journal"
 )
 
 // Config holds all watcher configuration. Values come from environment
@@ -30,25 +32,29 @@ type Config struct {
 	DebounceMs    int
 	PUID          int
 	PGID          int
+	// HistoryMaxEntries bounds the append-only completion journal
+	// (<output>/.history.jsonl); the oldest entries are pruned first.
+	HistoryMaxEntries int
 }
 
 var defaults = map[string]string{
-	"INPUT_DIR":         "/input",
-	"OUTPUT_DIR":        "/output",
-	"CONFIG_DIR":        "/config",
-	"PRESET_FILE":       "/config/preset.json",
-	"PRESET_NAME":       "ReBurn for HB (linux) 1.x v1.0",
-	"HAND_BRAKE":        "/usr/local/bin/HandBrakeCLI",
-	"FFPROBE":           "/usr/bin/ffprobe",
-	"DRY_RUN":           "0",
-	"MAX_JOBS":          "1",
-	"STABILITY_SECONDS": "60",
-	"MAX_ATTEMPTS":      "5",
-	"SHUTDOWN_GRACE":    "300",
-	"POLL_INTERVAL":     "5s",
-	"DEBOUNCE_MS":       "500",
-	"PUID":              "1000",
-	"PGID":              "1000",
+	"INPUT_DIR":           "/input",
+	"OUTPUT_DIR":          "/output",
+	"CONFIG_DIR":          "/config",
+	"PRESET_FILE":         "/config/preset.json",
+	"PRESET_NAME":         "ReBurn for HB (linux) 1.x v1.0",
+	"HAND_BRAKE":          "/usr/local/bin/HandBrakeCLI",
+	"FFPROBE":             "/usr/bin/ffprobe",
+	"DRY_RUN":             "0",
+	"MAX_JOBS":            "1",
+	"STABILITY_SECONDS":   "60",
+	"MAX_ATTEMPTS":        "5",
+	"SHUTDOWN_GRACE":      "300",
+	"POLL_INTERVAL":       "5s",
+	"DEBOUNCE_MS":         "500",
+	"PUID":                "1000",
+	"PGID":                "1000",
+	"HISTORY_MAX_ENTRIES": "10000",
 }
 
 // envOrDefault returns the environment variable value, or the baked-in
@@ -98,22 +104,23 @@ func envDuration(key string, def time.Duration) time.Duration {
 // vars are ignored.
 func Load() (*Config, error) {
 	cfg := &Config{
-		InputDir:      envOrDefault("INPUT_DIR"),
-		OutputDir:     envOrDefault("OUTPUT_DIR"),
-		ConfigDir:     envOrDefault("CONFIG_DIR"),
-		PresetFile:    envOrDefault("PRESET_FILE"),
-		PresetName:    envOrDefault("PRESET_NAME"),
-		HandBrake:     envOrDefault("HAND_BRAKE"),
-		FFProbe:       envOrDefault("FFPROBE"),
-		DryRun:        envBool("DRY_RUN"),
-		MaxJobs:       envInt("MAX_JOBS", 1),
-		StabilitySec:  envInt("STABILITY_SECONDS", 60),
-		MaxAttempts:   envInt("MAX_ATTEMPTS", 5),
-		ShutdownGrace: envDuration("SHUTDOWN_GRACE", 300*time.Second),
-		PollInterval:  envDuration("POLL_INTERVAL", 5*time.Second),
-		DebounceMs:    envInt("DEBOUNCE_MS", 500),
-		PUID:          envInt("PUID", 1000),
-		PGID:          envInt("PGID", 1000),
+		InputDir:          envOrDefault("INPUT_DIR"),
+		OutputDir:         envOrDefault("OUTPUT_DIR"),
+		ConfigDir:         envOrDefault("CONFIG_DIR"),
+		PresetFile:        envOrDefault("PRESET_FILE"),
+		PresetName:        envOrDefault("PRESET_NAME"),
+		HandBrake:         envOrDefault("HAND_BRAKE"),
+		FFProbe:           envOrDefault("FFPROBE"),
+		DryRun:            envBool("DRY_RUN"),
+		MaxJobs:           envInt("MAX_JOBS", 1),
+		StabilitySec:      envInt("STABILITY_SECONDS", 60),
+		MaxAttempts:       envInt("MAX_ATTEMPTS", 5),
+		ShutdownGrace:     envDuration("SHUTDOWN_GRACE", 300*time.Second),
+		PollInterval:      envDuration("POLL_INTERVAL", 5*time.Second),
+		DebounceMs:        envInt("DEBOUNCE_MS", 500),
+		PUID:              envInt("PUID", 1000),
+		PGID:              envInt("PGID", 1000),
+		HistoryMaxEntries: envInt("HISTORY_MAX_ENTRIES", journal.DefaultMaxEntries),
 	}
 
 	// Apply config.json overrides only for env vars that are not explicitly
@@ -212,6 +219,14 @@ func jsonKeys() []flatOverride {
 				return err
 			}
 			c.PGID = n
+			return nil
+		}},
+		{"HISTORY_MAX_ENTRIES", func(c *Config, v string) error {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return err
+			}
+			c.HistoryMaxEntries = n
 			return nil
 		}},
 	}

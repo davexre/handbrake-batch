@@ -1,0 +1,314 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"handbrake-batch/watcher/internal/config"
+	"handbrake-batch/watcher/internal/discovery"
+	"handbrake-batch/watcher/internal/encode"
+	"handbrake-batch/watcher/internal/journal"
+	"handbrake-batch/watcher/internal/queue"
+	"handbrake-batch/watcher/internal/state"
+)
+
+// writeScript creates an executable shell script in t.TempDir().
+func writeScript(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "script.sh")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// shq quotes s for safe interpolation into a shell script.
+func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// findSelectionFixture locates a selection test fixture by name prefix.
+func findSelectionFixture(t *testing.T, prefix string) string {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join("..", "..", "internal", "selection", "testdata", prefix+"*.json"))
+	if err != nil || len(matches) == 0 {
+		t.Fatalf("fixture %s*.json not found: %v", prefix, err)
+	}
+	return matches[0]
+}
+
+// fakeFFProbe prints the given fixture JSON regardless of input.
+func fakeFFProbe(t *testing.T, fixture string) string {
+	t.Helper()
+	return writeScript(t, "cat "+shq(fixture))
+}
+
+// fakeHandBrakeWriting echoes HandBrakeCLI: it streams a progress frame,
+// writes the -o output file, prints the work result, and exits with code.
+func fakeHandBrakeWriting(t *testing.T, code int) string {
+	t.Helper()
+	return writeScript(t, strings.Join([]string{
+		`out=""`,
+		`prev=""`,
+		`for a in "$@"; do`,
+		`  if [ "$prev" = "-o" ]; then out="$a"; fi`,
+		`  prev="$a"`,
+		`done`,
+		`printf '%s\r' 'Encoding: task 1 of 1, 50.00 % (x fps)'`,
+		`if [ -n "$out" ]; then : > "$out"; fi`,
+		`echo 'libhb: work result = 0'`,
+		`exit ` + strconv.Itoa(code),
+	}, "\n"))
+}
+
+// fakeHandBrakeHanging stands in for an in-flight encode: it would run
+// for a long time unless killed (as a source-change cancel does).
+func fakeHandBrakeHanging(t *testing.T) string {
+	t.Helper()
+	return writeScript(t, strings.Join([]string{
+		`out=""`,
+		`prev=""`,
+		`for a in "$@"; do`,
+		`  if [ "$prev" = "-o" ]; then out="$a"; fi`,
+		`  prev="$a"`,
+		`done`,
+		`printf '%s\r' 'Encoding: task 1 of 1, 10.00 % (x fps)'`,
+		`sleep 30`,
+		`if [ -n "$out" ]; then : > "$out"; fi`,
+		`exit 0`,
+	}, "\n"))
+}
+
+// stage wires the durable-state world around one source file:
+// input/movie.mkv, a journal over the output dir, and a fresh queue. The
+// returned cfg, queue, and journal are the pieces runJob needs.
+func stage(t *testing.T, maxAttempts int) (*config.Config, *queue.Queue, *journal.Journal, string, string) {
+	t.Helper()
+	input, output := t.TempDir(), t.TempDir()
+
+	cfg := &config.Config{
+		InputDir:     input,
+		OutputDir:    output,
+		MaxAttempts:  maxAttempts,
+		StabilitySec: 1,
+	}
+
+	jrnl, err := journal.Open(filepath.Join(output, ".history.jsonl"), 100)
+	if err != nil {
+		t.Fatalf("journal.Open: %v", err)
+	}
+
+	source := filepath.Join(input, "movie.mkv")
+	if err := os.WriteFile(source, []byte("fake media"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	final := filepath.Join(output, "movie.m4v")
+
+	return cfg, queue.NewQueue(), jrnl, source, final
+}
+
+// newTestEncoder wires an Encoder over the standard fakes.
+func newTestEncoder(t *testing.T, handBrake string) *encode.Encoder {
+	t.Helper()
+	return encode.NewEncoder(handBrake,
+		fakeFFProbe(t, findSelectionFixture(t, "case_01_english_audio_forced_disposition")),
+		"/config/preset.json", "TestPreset", false)
+}
+
+// processingPathFor returns the staging path the planner/worker derive
+// for the source.
+func processingPathFor(t *testing.T, cfg *config.Config, source string) string {
+	t.Helper()
+	rel, err := filepath.Rel(cfg.InputDir, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(cfg.OutputDir, ".processing", discovery.OutputName(rel))
+}
+
+func TestRunJobSuccessJournalsAndSkipsAfterRestart(t *testing.T) {
+	cfg, q, jrnl, source, final := stage(t, 5)
+	enc := newTestEncoder(t, fakeHandBrakeWriting(t, 0))
+	processing := processingPathFor(t, cfg, source)
+	stop := make(chan struct{})
+	inFlight := make(map[string]*encodeInFlight)
+	var inFlightMu sync.Mutex
+
+	// The job as the planner would enqueue it.
+	q.Enqueue(source, processing, "movie.mkv", false)
+	job := q.Dequeue()
+	if job == nil {
+		t.Fatal("setup: job did not dequeue")
+	}
+
+	// A stale sidecar from an earlier failed attempt of the same file:
+	// success must clear it — at the FINAL output path.
+	if err := os.MkdirAll(filepath.Dir(final), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.Save(state.SidecarPath(final), &state.FailureRecord{Attempts: 2}); err != nil {
+		t.Fatal(err)
+	}
+
+	runJob(0, q, enc, cfg, stop, job, inFlight, &inFlightMu, jrnl)
+
+	// Published: the staging file moved to the final path.
+	if _, err := os.Stat(final); err != nil {
+		t.Fatalf("final output missing after success: %v", err)
+	}
+	if _, err := os.Stat(processing); !os.IsNotExist(err) {
+		t.Errorf("staging copy still present after publish: %v", err)
+	}
+
+	// Sidecar cleared next to the final output.
+	if _, err := os.Stat(state.SidecarPath(final)); !os.IsNotExist(err) {
+		t.Errorf("sidecar survived a successful encode: %v", err)
+	}
+
+	// Completion journaled as witnessed with the encode-start
+	// fingerprint.
+	rec, ok := jrnl.Get(final)
+	if !ok {
+		t.Fatal("success was not journaled")
+	}
+	if !rec.Witnessed {
+		t.Errorf("journal record is inferred, want witnessed: %+v", rec)
+	}
+	info, err := os.Stat(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rec.Matches(source, info.Size(), info.ModTime()) {
+		t.Errorf("journal fingerprint does not match the source: %+v", rec)
+	}
+
+	// Restart simulation: a fresh queue and a REOPENED journal over the
+	// same trees. The stable report must skip, not re-encode.
+	jrnl2, err := journal.Open(filepath.Join(cfg.OutputDir, ".history.jsonl"), 100)
+	if err != nil {
+		t.Fatalf("journal reopen: %v", err)
+	}
+	q2 := queue.NewQueue()
+	planner2 := discovery.New(cfg.InputDir, cfg.OutputDir, filepath.Join(cfg.OutputDir, ".processing"), cfg.MaxAttempts, jrnl2, q2)
+	planner2.OnStable(source)
+	if job := q2.Dequeue(); job != nil {
+		t.Fatalf("after a restart the completed file re-enqueued (attempts=%d) — the skip oracle failed", job.Attempts)
+	}
+}
+
+func TestRunJobFailureWritesSidecarAtFinalPath(t *testing.T) {
+	// maxAttempts = 1: the first failure parks the job, which also keeps
+	// runJob out of the retry-backoff sleep.
+	cfg, q, jrnl, source, final := stage(t, 1)
+	hb := writeScript(t, strings.Join([]string{
+		`printf '%s\r' 'Encoding: task 1 of 1, 12.5 %'`,
+		`echo 'ERROR: could not read the source'`,
+		`exit 3`,
+	}, "\n"))
+	enc := newTestEncoder(t, hb)
+	processing := processingPathFor(t, cfg, source)
+	stop := make(chan struct{})
+	inFlight := make(map[string]*encodeInFlight)
+	var inFlightMu sync.Mutex
+
+	q.Enqueue(source, processing, "movie.mkv", false)
+	job := q.Dequeue()
+
+	runJob(0, q, enc, cfg, stop, job, inFlight, &inFlightMu, jrnl)
+
+	if !q.IsParked(source) {
+		t.Fatal("job not parked after spending its attempt budget")
+	}
+
+	// The sidecar lands next to the FINAL output — never the staging
+	// copy (ADR 0001 documented that exact drift).
+	rec, err := state.Load(state.SidecarPath(final))
+	if err != nil {
+		t.Fatalf("no sidecar at the final output path: %v", err)
+	}
+	if rec.Attempts != 1 {
+		t.Errorf("sidecar attempts = %d, want 1", rec.Attempts)
+	}
+	if rec.SourcePath != source {
+		t.Errorf("sidecar source_path = %q, want %q", rec.SourcePath, source)
+	}
+	if !strings.Contains(rec.LastError, "could not read the source") {
+		t.Errorf("sidecar last_error lost the excerpt: %q", rec.LastError)
+	}
+	if rec.LastFailed == "" {
+		t.Error("sidecar last_failed not stamped")
+	}
+
+	// Restart simulation: the sidecar must restore the job as parked
+	// with its attempt budget.
+	q2 := queue.NewQueue()
+	planner2 := discovery.New(cfg.InputDir, cfg.OutputDir, filepath.Join(cfg.OutputDir, ".processing"), cfg.MaxAttempts, jrnl, q2)
+	planner2.OnStable(source)
+	if !q2.IsParked(source) {
+		t.Fatal("sidecar did not restore the job as parked after a restart")
+	}
+	if job := q2.Dequeue(); job != nil {
+		t.Fatalf("parked job re-enqueued after restart: %+v", job)
+	}
+}
+
+func TestRunJobSourceChangeCancelWritesNoSidecar(t *testing.T) {
+	cfg, q, jrnl, source, final := stage(t, 5)
+	enc := newTestEncoder(t, fakeHandBrakeHanging(t))
+	processing := processingPathFor(t, cfg, source)
+	stop := make(chan struct{})
+	inFlight := make(map[string]*encodeInFlight)
+	var inFlightMu sync.Mutex
+
+	q.Enqueue(source, processing, "movie.mkv", false)
+	job := q.Dequeue()
+
+	done := make(chan struct{})
+	go func() {
+		runJob(0, q, enc, cfg, stop, job, inFlight, &inFlightMu, jrnl)
+		close(done)
+	}()
+
+	// Wait for the encode to register, then cancel it as onChange would
+	// for a source-file change (Sonarr upgrade mid-encode).
+	deadline := time.Now().Add(10 * time.Second)
+	var inf *encodeInFlight
+	for time.Now().Before(deadline) {
+		inFlightMu.Lock()
+		entry, ok := inFlight[source]
+		inFlightMu.Unlock()
+		if ok {
+			inf = entry
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if inf == nil {
+		t.Fatal("encode never registered as in-flight")
+	}
+	inf.cancel()
+
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("runJob did not return after the cancel signal")
+	}
+
+	// A cancellation is not a failure (README): no sidecar at either
+	// path, no journal entry, and the partial staging output is gone.
+	if _, err := os.Stat(state.SidecarPath(final)); !os.IsNotExist(err) {
+		t.Errorf("cancel wrote a failure sidecar: %v", err)
+	}
+	if _, err := os.Stat(state.SidecarPath(processing)); !os.IsNotExist(err) {
+		t.Errorf("cancel wrote a sidecar at the staging path: %v", err)
+	}
+	if _, ok := jrnl.Get(final); ok {
+		t.Error("cancel journaled a completion")
+	}
+	if _, err := os.Stat(processing); !os.IsNotExist(err) {
+		t.Errorf("partial staging output survived the cancel: %v", err)
+	}
+}
