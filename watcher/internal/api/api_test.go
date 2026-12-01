@@ -465,3 +465,103 @@ func TestMethodGuardsRejectWrongVerbs(t *testing.T) {
 		t.Errorf("POST /api/queue = %v %d, want 405", err, resp.StatusCode)
 	}
 }
+
+func TestHoldCommandParksPendingDurably(t *testing.T) {
+	ts, q, _, _, input, output, _ := newServer(t)
+	source := filepath.Join(input, "movie.mkv")
+	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// One running job and one pending: Hold is for the pending one.
+	q.Enqueue(source, filepath.Join(output, ".processing", "movie.m4v"), "movie.mkv", false)
+	q.Enqueue(filepath.Join(input, "b.mkv"), filepath.Join(output, ".processing", "b.m4v"), "b.mkv", false)
+	q.Dequeue() // movie.mkv running
+
+	var status map[string]string
+	if resp := postJSON(t, ts.URL+"/api/hold", `{"source_path":"`+filepath.Join(input, "b.mkv")+`"}`, &status); resp.StatusCode != http.StatusOK || status["status"] != "held" {
+		t.Fatalf("hold = %d %v, want 200 held", resp.StatusCode, status)
+	}
+
+	// The durable half: the sidecar carries the held flag, so the
+	// restart rule restores it as parked regardless of budget.
+	heldRec, err := state.Load(state.SidecarPath(discovery.FinalOutputPath(output, "b.mkv")))
+	if err != nil {
+		t.Fatalf("no held sidecar for b.mkv: %v", err)
+	}
+	if !heldRec.Held || heldRec.LastError != "held by operator" {
+		t.Fatalf("held sidecar = %+v, want Held with the reason", heldRec)
+	}
+
+	// The parked list shows the reason (the frame rides jobView.LastError).
+	var f frame
+	getJSON(t, ts.URL+"/api/queue", &f)
+	if len(f.Parked) != 1 || f.Parked[0].SourcePath != filepath.Join(input, "b.mkv") || f.Parked[0].LastError != "held by operator" {
+		t.Fatalf("parked view = %+v, want b.mkv held by operator", f.Parked)
+	}
+
+	// Running and unknown refuse.
+	if resp := postJSON(t, ts.URL+"/api/hold", `{"source_path":"`+source+`"}`, &status); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("hold of a running job = %d, want 409 (Cancel's job)", resp.StatusCode)
+	}
+	if resp := postJSON(t, ts.URL+"/api/hold", `{"source_path":"`+filepath.Join(input, "nope.mkv")+`"}`, &status); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("hold of an unknown source = %d, want 409", resp.StatusCode)
+	}
+
+	// Release is the existing Re-arm: sidecar gone, fresh budget back
+	// in the queue.
+	if resp := postJSON(t, ts.URL+"/api/rearm", `{"source_path":"`+filepath.Join(input, "b.mkv")+`"}`, &status); resp.StatusCode != http.StatusOK {
+		t.Fatalf("rearm after hold = %d, want 200", resp.StatusCode)
+	}
+	if _, err := state.Load(state.SidecarPath(discovery.FinalOutputPath(output, "b.mkv"))); !os.IsNotExist(err) {
+		t.Errorf("re-arm left the held sidecar: %v", err)
+	}
+}
+
+func TestReorderCommandAndFrameOrderMatchesDequeue(t *testing.T) {
+	ts, q, _, _, input, output, _ := newServer(t)
+	processing := filepath.Join(output, ".processing")
+	a, b, c := filepath.Join(input, "a.mkv"), filepath.Join(input, "b.mkv"), filepath.Join(input, "c.mkv")
+	q.Enqueue(a, filepath.Join(processing, "a.m4v"), "a.mkv", false)
+	q.Enqueue(b, filepath.Join(processing, "b.m4v"), "b.mkv", false)
+	q.Enqueue(c, filepath.Join(processing, "c.m4v"), "c.mkv", false)
+
+	var status map[string]string
+	if resp := postJSON(t, ts.URL+"/api/reorder", `{"source_path":"`+c+`","direction":"up"}`, &status); resp.StatusCode != http.StatusOK || status["status"] != "moved" {
+		t.Fatalf("reorder up = %d %v, want 200 moved", resp.StatusCode, status)
+	}
+
+	// The frame's queued list is the dequeue order: what the buttons
+	// show is what the workers honor.
+	var f frame
+	getJSON(t, ts.URL+"/api/queue", &f)
+	gotOrder := []string{}
+	for _, job := range f.Queued {
+		gotOrder = append(gotOrder, filepath.Base(job.SourcePath))
+	}
+	wantOrder := []string{"a.mkv", "c.mkv", "b.mkv"}
+	for i := range wantOrder {
+		if gotOrder[i] != wantOrder[i] {
+			t.Fatalf("frame queued order = %v, want %v (display must equal dequeue order)", gotOrder, wantOrder)
+		}
+	}
+	for i, want := range []string{a, c, b} {
+		job := q.Dequeue()
+		if job == nil || job.SourcePath != want {
+			t.Fatalf("Dequeue #%d = %+v, want %q — the frame lied about the order", i, job, want)
+		}
+		q.MarkDone(want)
+	}
+
+	// Boundaries and validation.
+	q.Enqueue(a, filepath.Join(processing, "a.m4v"), "a.mkv", false)
+	if resp := postJSON(t, ts.URL+"/api/reorder", `{"source_path":"`+a+`","direction":"up"}`, &status); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("reorder past the top = %d, want 404", resp.StatusCode)
+	}
+	if resp := postJSON(t, ts.URL+"/api/reorder", `{"source_path":"`+a+`","direction":"sideways"}`, &status); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bad direction = %d, want 400", resp.StatusCode)
+	}
+	if resp := postJSON(t, ts.URL+"/api/reorder", `{"source_path":"`+filepath.Join(input, "nope.mkv")+`","direction":"up"}`, &status); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("reorder of unknown = %d, want 404", resp.StatusCode)
+	}
+}
