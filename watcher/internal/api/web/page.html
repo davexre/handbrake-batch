@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>handbrake-batch</title>
+<style>
+  :root {
+    --bg: #14171c; --panel: #1d2129; --line: #2c323d;
+    --text: #d7dce3; --dim: #8a93a3; --accent: #4f9cf9;
+    --ok: #3fbf6f; --warn: #e0a83a; --bad: #d9634f;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.45 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  header {
+    display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+    padding: 14px 20px; border-bottom: 1px solid var(--line);
+    position: sticky; top: 0; background: var(--bg); z-index: 2;
+  }
+  header h1 { font-size: 16px; margin: 0 12px 0 0; font-weight: 600; }
+  .counts { display: flex; gap: 8px; flex-wrap: wrap; }
+  .count {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 6px; padding: 2px 10px; font-variant-numeric: tabular-nums;
+  }
+  .count b { font-weight: 600; }
+  .count .label { color: var(--dim); }
+  .spacer { flex: 1; }
+  button {
+    background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 5px 12px; cursor: pointer; font: inherit;
+  }
+  button:hover { border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.danger:hover { border-color: var(--bad); }
+  main { max-width: 980px; margin: 0 auto; padding: 16px 20px 60px; }
+  section { margin: 22px 0; }
+  section > h2 {
+    font-size: 12px; text-transform: uppercase; letter-spacing: .08em;
+    color: var(--dim); margin: 0 0 8px;
+  }
+  .card, li {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+    padding: 10px 14px; margin: 8px 0;
+  }
+  .row { display: flex; gap: 10px; align-items: center; }
+  .name { font-weight: 500; word-break: break-all; }
+  .meta { color: var(--dim); font-size: 12.5px; word-break: break-all; }
+  .err { color: var(--bad); font-size: 12.5px; word-break: break-all; }
+  .bar {
+    flex: 1; height: 8px; background: var(--bg); border-radius: 4px;
+    overflow: hidden; border: 1px solid var(--line);
+  }
+  .bar > i {
+    display: block; height: 100%; width: 0;
+    background: linear-gradient(90deg, var(--accent), var(--ok));
+    transition: width .8s linear;
+  }
+  .pct { font-variant-numeric: tabular-nums; width: 52px; text-align: right; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); }
+  th { color: var(--dim); font-size: 12px; font-weight: 500; }
+  td.num { font-variant-numeric: tabular-nums; }
+  .empty { color: var(--dim); font-style: italic; padding: 4px 2px; }
+  .flash { color: var(--ok); font-size: 12.5px; min-width: 1px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>handbrake-batch</h1>
+  <div class="counts">
+    <span class="count"><span class="label">queued</span> <b id="c-queued">0</b></span>
+    <span class="count"><span class="label">running</span> <b id="c-running">0</b></span>
+    <span class="count"><span class="label">parked</span> <b id="c-parked">0</b></span>
+    <span class="count"><span class="label">skipped</span> <b id="c-skipped">0</b></span>
+  </div>
+  <span class="spacer"></span>
+  <span class="flash" id="flash"></span>
+  <button id="pause-btn" onclick="togglePause()">Pause</button>
+</header>
+<main>
+  <section>
+    <h2>Encoding</h2>
+    <div id="running"><div class="empty">nothing running</div></div>
+  </section>
+  <section>
+    <h2>Queued</h2>
+    <ul id="queued"><li class="empty">queue is empty</li></ul>
+  </section>
+  <section>
+    <h2>Parked</h2>
+    <ul id="parked"><li class="empty">nothing parked</li></ul>
+  </section>
+  <section>
+    <h2>Recent completions <span class="meta" id="avg"></span></h2>
+    <table>
+      <thead><tr><th>File</th><th>Completed</th><th>Duration</th><th></th></tr></thead>
+      <tbody id="history"><tr><td colspan="4" class="empty">no completions yet</td></tr></tbody>
+    </table>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const base = (p) => p.split("/").pop();
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const fmtDur = (ms) => {
+  if (!ms) return "unknown";
+  const s = Math.round(ms / 1000);
+  if (s < 60) return s + "s";
+  const m = Math.floor(s / 60), rs = s % 60;
+  if (m < 60) return m + "m " + rs + "s";
+  return Math.floor(m / 60) + "h " + (m % 60) + "m";
+};
+
+let flashTimer = null;
+function flash(msg) {
+  $("flash").textContent = msg;
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => { $("flash").textContent = ""; }, 4000);
+}
+
+async function post(path, body) {
+  try {
+    const r = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) { flash(data.error || ("HTTP " + r.status)); return false; }
+    flash(data.status || "ok");
+    loadHistory();
+    return true;
+  } catch (e) { flash("request failed"); return false; }
+}
+
+function togglePause() { post($("pause-btn").dataset.paused === "yes" ? "/api/resume" : "/api/pause"); }
+
+function render(f) {
+  $("c-queued").textContent = f.counts.queued;
+  $("c-running").textContent = f.counts.running;
+  $("c-parked").textContent = f.counts.parked;
+  $("c-skipped").textContent = f.counts.skipped;
+
+  const btn = $("pause-btn");
+  btn.dataset.paused = f.paused ? "yes" : "no";
+  btn.textContent = f.paused ? "Resume" : "Pause";
+
+  $("running").innerHTML = f.running.length ? f.running.map(j => `
+    <div class="card">
+      <div class="row"><span class="name">${esc(base(j.source_path))}</span>
+        <span class="bar"><i style="width:${j.progress.toFixed(1)}%"></i></span>
+        <span class="pct">${j.progress.toFixed(1)}%</span>
+        <button class="danger" onclick="post('/api/cancel', {source_path: '${esc(j.source_path)}'})">Cancel</button>
+      </div>
+    </div>`).join("") : '<div class="empty">nothing running</div>';
+
+  $("queued").innerHTML = f.queued.length ? f.queued.map(j => `
+    <li><div class="row">
+      <span class="name">${esc(base(j.source_path))}</span>
+      ${j.attempts ? `<span class="meta">attempt ${j.attempts + 1}</span>` : ""}
+    </div></li>`).join("") : '<li class="empty">queue is empty</li>';
+
+  $("parked").innerHTML = f.parked.length ? f.parked.map(j => `
+    <li><div class="row">
+      <span class="name">${esc(base(j.source_path))}</span>
+      <span class="meta">parked after ${j.attempts} attempt${j.attempts === 1 ? "" : "s"}</span>
+      <span class="spacer"></span>
+      <button onclick="post('/api/rearm', {source_path: '${esc(j.source_path)}'})">Re-arm</button>
+    </div>${j.last_error ? `<div class="err">${esc(j.last_error)}</div>` : ""}</li>`).join("")
+    : '<li class="empty">nothing parked</li>';
+}
+
+async function loadHistory() {
+  try {
+    const r = await fetch("/api/history?limit=20");
+    const h = await r.json();
+    $("avg").textContent = h.avg_duration_ms ? " · avg " + fmtDur(h.avg_duration_ms) : "";
+    $("history").innerHTML = h.entries.length ? h.entries.map(e => `
+      <tr>
+        <td class="name">${esc(base(e.source_path))}${e.witnessed ? "" : ' <span class="meta">(inferred)</span>'}</td>
+        <td class="num">${new Date(e.completed_at).toLocaleString()}</td>
+        <td class="num">${fmtDur(e.duration_ms)}</td>
+        <td><button onclick="post('/api/reencode', {output_path: '${esc(e.output_path)}'})">Re-encode</button></td>
+      </tr>`).join("") : '<tr><td colspan="4" class="empty">no completions yet</td></tr>';
+  } catch (e) { /* next tick retries via the 30s refresh */ }
+}
+
+// Live progress: one frame per second over SSE; EventSource
+// reconnects by itself, so an idle tab just resumes.
+const es = new EventSource("/api/progress");
+es.onmessage = (ev) => { try { render(JSON.parse(ev.data)); } catch (e) {} };
+
+loadHistory();
+setInterval(loadHistory, 30000);
+</script>
+</body>
+</html>

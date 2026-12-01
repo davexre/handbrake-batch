@@ -1,0 +1,377 @@
+// Package api serves the operator surface decided in ADR 0003: the
+// queue dashboard (one embedded page), a JSON snapshot of the queue,
+// live encode progress over Server-Sent Events, the completion history
+// with encode durations, and the Glossary's queue commands —
+// Pause/Resume, Cancel, Re-arm, and Re-encode.
+//
+// The package composes the owning packages (queue, journal, inflight,
+// discovery) and owns no state of its own — the aggregation seam ADR
+// 0003 explicitly declined to create a second owner for. The queue owns
+// job lifecycle, the tracker owns live progress, the journal owns
+// completions, the planner owns durable-state semantics; every path
+// derivation goes through discovery so the HTTP view can never drift
+// from the worker's.
+//
+// There is no authentication, by decision: this is a LAN-only media
+// server and the network is the trust boundary (ADR 0003, recorded in
+// the README).
+package api
+
+import (
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"sort"
+	"strconv"
+	"time"
+
+	"handbrake-batch/watcher/internal/discovery"
+	"handbrake-batch/watcher/internal/inflight"
+	"handbrake-batch/watcher/internal/journal"
+	"handbrake-batch/watcher/internal/queue"
+	"handbrake-batch/watcher/internal/state"
+)
+
+// Deps are the composed owners. All are required: the server is an
+// observer with commands attached, never a second home for any of
+// their state.
+type Deps struct {
+	Queue         *queue.Queue
+	Journal       *journal.Journal
+	Inflight      *inflight.Tracker
+	Planner       *discovery.Planner
+	InputDir      string
+	OutputDir     string
+	ProcessingDir string
+}
+
+// Server serves the dashboard and the HTTP API. The zero value is not
+// usable; call New.
+type Server struct {
+	deps Deps
+}
+
+// New creates a Server over the given owners.
+func New(deps Deps) *Server {
+	return &Server{deps: deps}
+}
+
+// Handler returns the routed HTTP handler: the embedded dashboard at
+// /, the read surface under /api, and the queue commands as POSTs.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", s.servePage)
+	mux.HandleFunc("GET /api/queue", s.serveQueue)
+	mux.HandleFunc("GET /api/progress", s.serveProgress)
+	mux.HandleFunc("GET /api/history", s.serveHistory)
+	mux.HandleFunc("POST /api/pause", s.servePause)
+	mux.HandleFunc("POST /api/resume", s.serveResume)
+	mux.HandleFunc("POST /api/cancel", s.serveCancel)
+	mux.HandleFunc("POST /api/rearm", s.serveRearm)
+	mux.HandleFunc("POST /api/reencode", s.serveReencode)
+	return mux
+}
+
+// --- Read surface ---
+
+//go:embed web/page.html
+var pageHTML []byte
+
+func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if _, err := w.Write(pageHTML); err != nil {
+		log.Printf("warning: serving dashboard page failed: %v", err)
+	}
+}
+
+// frame is the dashboard's whole world in one JSON object: the pause
+// flag, the four metrics counts, and the queue split by status with
+// live progress joined in. /api/queue returns it once and /api/progress
+// streams it every second — one derivation, both transports.
+type frame struct {
+	Paused  bool          `json:"paused"`
+	Counts  counts        `json:"counts"`
+	Running []runView     `json:"running"`
+	Queued  []jobView     `json:"queued"`
+	Parked  []jobView     `json:"parked"`
+}
+
+type counts struct {
+	Queued  int   `json:"queued"`
+	Running int   `json:"running"`
+	Parked  int   `json:"parked"`
+	Skipped int64 `json:"skipped"`
+}
+
+// runView is one in-flight encode: the queue's running status joined
+// with the tracker's live progress for the same source.
+type runView struct {
+	SourcePath      string  `json:"source_path"`
+	FinalOutputPath string  `json:"final_output_path"`
+	Progress        float64 `json:"progress"`
+}
+
+// jobView is a queued or parked job as the dashboard shows it.
+type jobView struct {
+	SourcePath string `json:"source_path"`
+	Attempts   int    `json:"attempts"`
+	LastError  string `json:"last_error,omitempty"`
+	CreatedAt  int64  `json:"created_at"` // unix seconds
+}
+
+// frame derives the snapshot view from the owning packages. The queue
+// is the single source for lifecycle status; the tracker only adds
+// progress for the jobs the queue says are running.
+func (s *Server) frame() frame {
+	ready, parked := s.deps.Queue.Snapshot()
+	f := frame{
+		Paused:  s.deps.Queue.Paused(),
+		Counts:  counts{Skipped: s.deps.Planner.SkipCount()},
+		Running: []runView{},
+		Queued:  []jobView{},
+		Parked:  []jobView{},
+	}
+
+	for _, job := range ready {
+		switch job.Status {
+		case queue.StatusRunning:
+			view := runView{SourcePath: job.SourcePath}
+			if entry, ok := s.deps.Inflight.Get(job.SourcePath); ok {
+				view.FinalOutputPath = entry.FinalOutputPath
+				view.Progress = entry.Progress
+			}
+			f.Running = append(f.Running, view)
+		case queue.StatusPending:
+			f.Queued = append(f.Queued, jobView{
+				SourcePath: job.SourcePath,
+				Attempts:   job.Attempts,
+				LastError:  job.LastError,
+				CreatedAt:  job.CreatedAt / int64(time.Second),
+			})
+		}
+	}
+	for _, job := range parked {
+		f.Parked = append(f.Parked, jobView{
+			SourcePath: job.SourcePath,
+			Attempts:   job.Attempts,
+			LastError:  job.LastError,
+			CreatedAt:  job.CreatedAt / int64(time.Second),
+		})
+	}
+
+	f.Counts.Queued = len(f.Queued)
+	f.Counts.Running = len(f.Running)
+	f.Counts.Parked = len(f.Parked)
+	sort.Slice(f.Running, func(i, j int) bool { return f.Running[i].SourcePath < f.Running[j].SourcePath })
+	sort.Slice(f.Queued, func(i, j int) bool { return f.Queued[i].CreatedAt < f.Queued[j].CreatedAt })
+	sort.Slice(f.Parked, func(i, j int) bool { return f.Parked[i].SourcePath < f.Parked[j].SourcePath })
+	return f
+}
+
+func (s *Server) serveQueue(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.frame())
+}
+
+// serveProgress streams the frame over Server-Sent Events: one frame
+// immediately, then one per second. A ticker read of shared state —
+// no channels, nothing on the encode path; a dashboard with zero
+// clients changes nothing about encoding (ADR 0003).
+func (s *Server) serveProgress(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		data, err := json.Marshal(s.frame())
+		if err != nil {
+			return
+		}
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
+			return // client gone
+		}
+		flusher.Flush()
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// historyEntry is one journal completion as the dashboard shows it.
+type historyEntry struct {
+	SourcePath  string    `json:"source_path"`
+	OutputPath  string    `json:"output_path"`
+	CompletedAt time.Time `json:"completed_at"`
+	Witnessed   bool      `json:"witnessed"`
+	DurationMs  int64     `json:"duration_ms"` // 0 = unknown (pre-ADR-0003 or inferred)
+}
+
+type historyResponse struct {
+	Entries       []historyEntry `json:"entries"`
+	AvgDurationMs int64          `json:"avg_duration_ms"` // mean over entries with a duration; 0 = none
+}
+
+func (s *Server) serveHistory(w http.ResponseWriter, r *http.Request) {
+	limit := 20
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			limit = n
+		}
+	}
+	if limit < 1 {
+		limit = 1
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	records := s.deps.Journal.Recent(limit)
+	resp := historyResponse{Entries: []historyEntry{}}
+	var total, withDuration int64
+	for _, rec := range records {
+		resp.Entries = append(resp.Entries, historyEntry{
+			SourcePath:  rec.SourcePath,
+			OutputPath:  rec.OutputPath,
+			CompletedAt: rec.CompletedAt,
+			Witnessed:   rec.Witnessed,
+			DurationMs:  rec.DurationMs,
+		})
+		if rec.DurationMs > 0 {
+			total += rec.DurationMs
+			withDuration++
+		}
+	}
+	if withDuration > 0 {
+		resp.AvgDurationMs = total / withDuration
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// --- Queue commands ---
+
+func (s *Server) servePause(w http.ResponseWriter, r *http.Request) {
+	s.deps.Queue.Pause()
+	log.Printf("queue paused by operator command")
+	writeJSON(w, http.StatusOK, map[string]string{"status": "paused"})
+}
+
+func (s *Server) serveResume(w http.ResponseWriter, r *http.Request) {
+	s.deps.Queue.Resume()
+	log.Printf("queue resumed by operator command")
+	writeJSON(w, http.StatusOK, map[string]string{"status": "resumed"})
+}
+
+// sourcePathBody is the request shape of the per-job commands.
+type sourcePathBody struct {
+	SourcePath string `json:"source_path"`
+}
+
+// outputPathBody identifies a completed job by its published output —
+// the journal's native key.
+type outputPathBody struct {
+	OutputPath string `json:"output_path"`
+}
+
+func (s *Server) serveCancel(w http.ResponseWriter, r *http.Request) {
+	var body sourcePathBody
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	if !s.deps.Inflight.Cancel(body.SourcePath) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no running encode for that source"})
+		return
+	}
+	log.Printf("cancel by operator command: file=%s", body.SourcePath)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "cancelled"})
+}
+
+func (s *Server) serveRearm(w http.ResponseWriter, r *http.Request) {
+	var body sourcePathBody
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	if !s.deps.Queue.Rearm(body.SourcePath) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no parked job for that source"})
+		return
+	}
+	// Re-arm clears whatever failure record survives against the final
+	// output — the same semantics as a source-change re-arm in the
+	// planner, so a restart cannot resurrect the parked state.
+	rel := discovery.RelativePath(s.deps.InputDir, body.SourcePath)
+	if err := state.Remove(state.SidecarPath(discovery.FinalOutputPath(s.deps.OutputDir, rel))); err != nil {
+		log.Printf("warning: clearing sidecar on re-arm failed: file=%s err=%v", body.SourcePath, err)
+	}
+	log.Printf("re-arm by operator command: file=%s", body.SourcePath)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "rearmed"})
+}
+
+func (s *Server) serveReencode(w http.ResponseWriter, r *http.Request) {
+	var body outputPathBody
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	rec, ok := s.deps.Journal.Get(body.OutputPath)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no completion recorded for that output"})
+		return
+	}
+	if _, err := os.Stat(rec.SourcePath); err != nil {
+		writeJSON(w, http.StatusGone, map[string]string{"error": "source file no longer exists"})
+		return
+	}
+	if _, running := s.deps.Inflight.Get(rec.SourcePath); running {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "already running; cancel it first"})
+		return
+	}
+
+	// Fresh encode, fresh budget (GLOSSARY: Re-encode), replacing the
+	// existing output via the usual atomic publish. Any failure record
+	// against this output dies with the command, matching the
+	// planner's re-arm semantics.
+	rel := discovery.RelativePath(s.deps.InputDir, rec.SourcePath)
+	processing := discovery.ProcessingOutputPath(s.deps.ProcessingDir, rel)
+	if err := state.Remove(state.SidecarPath(discovery.FinalOutputPath(s.deps.OutputDir, rel))); err != nil {
+		log.Printf("warning: clearing sidecar on re-encode failed: file=%s err=%v", rec.SourcePath, err)
+	}
+	s.deps.Queue.Enqueue(rec.SourcePath, processing, rel, true)
+	log.Printf("re-encode by operator command: file=%s output=%s", rec.SourcePath, body.OutputPath)
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "queued", "source_path": rec.SourcePath})
+}
+
+// --- Plumbing ---
+
+// decodeBody reads a small JSON request body into v, answering 400 on
+// malformed input.
+func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	data, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unreadable body"})
+		return false
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "malformed JSON body"})
+		return false
+	}
+	return true
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	if err := json.NewEncoder(w).Encode(v); err != nil && !errors.Is(err, context.Canceled) {
+		log.Printf("warning: writing API response failed: %v", err)
+	}
+}

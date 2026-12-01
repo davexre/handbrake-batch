@@ -1,0 +1,433 @@
+package api
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"handbrake-batch/watcher/internal/discovery"
+	"handbrake-batch/watcher/internal/inflight"
+	"handbrake-batch/watcher/internal/journal"
+	"handbrake-batch/watcher/internal/queue"
+	"handbrake-batch/watcher/internal/state"
+)
+
+// newServer wires a Server over temp trees and starts it serving. The
+// returned pieces are the owning objects the handlers compose.
+func newServer(t *testing.T) (*httptest.Server, *queue.Queue, *inflight.Tracker, *journal.Journal, string, string) {
+	t.Helper()
+	input, output := t.TempDir(), t.TempDir()
+	processing := filepath.Join(output, ".processing")
+
+	jrnl, err := journal.Open(filepath.Join(output, ".history.jsonl"), 100)
+	if err != nil {
+		t.Fatalf("journal.Open: %v", err)
+	}
+	q := queue.NewQueue()
+	tr := inflight.New()
+	// No poller runs in these tests, so the planner only supplies the
+	// skip counter (always zero here).
+	planner := discovery.New(input, output, processing, 3, jrnl, q)
+
+	s := New(Deps{
+		Queue:         q,
+		Journal:       jrnl,
+		Inflight:      tr,
+		Planner:       planner,
+		InputDir:      input,
+		OutputDir:     output,
+		ProcessingDir: processing,
+	})
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(ts.Close)
+	return ts, q, tr, jrnl, input, output
+}
+
+// getJSON fetches path and decodes the response body into v.
+func getJSON(t *testing.T, url string, v any) *http.Response {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatalf("GET %s: %v", url, err)
+	}
+	defer resp.Body.Close()
+	if err := json.NewDecoder(resp.Body).Decode(v); err != nil {
+		t.Fatalf("decode %s: %v", url, err)
+	}
+	return resp
+}
+
+// postJSON posts body to path and decodes the response into v.
+func postJSON(t *testing.T, url, body string, v any) *http.Response {
+	t.Helper()
+	resp, err := http.Post(url, "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("POST %s: %v", url, err)
+	}
+	defer resp.Body.Close()
+	if v != nil {
+		if err := json.NewDecoder(resp.Body).Decode(v); err != nil {
+			t.Fatalf("decode %s: %v", url, err)
+		}
+	}
+	return resp
+}
+
+func TestDashboardPageServedAtRoot(t *testing.T) {
+	ts, _, _, _, _, _ := newServer(t)
+
+	resp, err := http.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET / = %d, want 200", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Errorf("Content-Type = %q, want text/html", ct)
+	}
+	page, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(page), "handbrake-batch") {
+		t.Error("served page does not look like the dashboard")
+	}
+}
+
+func TestQueueFrameJoinsStatusAndProgress(t *testing.T) {
+	ts, q, tr, _, input, output := newServer(t)
+
+	source := filepath.Join(input, "movie.mkv")
+	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	processing := filepath.Join(output, ".processing")
+
+	// One running job, one queued, one parked at max=1.
+	q.Enqueue(source, filepath.Join(processing, "movie.m4v"), "movie.mkv", false)
+	q.Dequeue()
+	q.Enqueue(filepath.Join(input, "b.mkv"), filepath.Join(processing, "b.m4v"), "b.mkv", false)
+	q.Enqueue(filepath.Join(input, "c.mkv"), filepath.Join(processing, "c.m4v"), "c.mkv", false)
+	q.MarkFailed(filepath.Join(input, "c.mkv"), "boom", 1)
+
+	_, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tr.Start(inflight.Entry{
+		SourcePath:      source,
+		FinalOutputPath: filepath.Join(output, "movie.m4v"),
+	}, cancel)
+	tr.SetProgress(source, 45.5)
+
+	var f frame
+	getJSON(t, ts.URL+"/api/queue", &f)
+
+	if f.Paused {
+		t.Error("Paused = true on a fresh queue")
+	}
+	if f.Counts.Queued != 1 || f.Counts.Running != 1 || f.Counts.Parked != 1 {
+		t.Errorf("counts = %+v, want queued=1 running=1 parked=1", f.Counts)
+	}
+	if len(f.Running) != 1 || f.Running[0].SourcePath != source {
+		t.Fatalf("running = %+v, want the dequeued job", f.Running)
+	}
+	if f.Running[0].Progress != 45.5 {
+		t.Errorf("running progress = %v, want the tracker's 45.5", f.Running[0].Progress)
+	}
+	if f.Running[0].FinalOutputPath != filepath.Join(output, "movie.m4v") {
+		t.Errorf("running final_output_path = %q", f.Running[0].FinalOutputPath)
+	}
+	if len(f.Queued) != 1 || f.Queued[0].SourcePath != filepath.Join(input, "b.mkv") {
+		t.Errorf("queued = %+v, want b.mkv", f.Queued)
+	}
+	if len(f.Parked) != 1 || f.Parked[0].Attempts != 1 || f.Parked[0].LastError != "boom" {
+		t.Errorf("parked = %+v, want c.mkv with attempts=1 and its error", f.Parked)
+	}
+}
+
+func TestPauseResumeCommandsGateDequeue(t *testing.T) {
+	ts, q, _, _, input, output := newServer(t)
+
+	q.Enqueue(filepath.Join(input, "movie.mkv"), filepath.Join(output, ".processing", "movie.m4v"), "movie.mkv", false)
+
+	var status map[string]string
+	if resp := postJSON(t, ts.URL+"/api/pause", `{}`, &status); resp.StatusCode != http.StatusOK || status["status"] != "paused" {
+		t.Fatalf("pause = %d %v, want 200 paused", resp.StatusCode, status)
+	}
+	if !q.Paused() || q.Dequeue() != nil {
+		t.Fatal("queue still hands out jobs while paused")
+	}
+	var f frame
+	getJSON(t, ts.URL+"/api/queue", &f)
+	if !f.Paused {
+		t.Error("frame says not paused after the pause command")
+	}
+
+	if resp := postJSON(t, ts.URL+"/api/resume", `{}`, &status); resp.StatusCode != http.StatusOK || status["status"] != "resumed" {
+		t.Fatalf("resume = %d %v, want 200 resumed", resp.StatusCode, status)
+	}
+	if q.Paused() {
+		t.Fatal("queue still paused after resume")
+	}
+	if job := q.Dequeue(); job == nil {
+		t.Fatal("pending job did not become dequeuable after resume")
+	}
+
+	// Method guards come free with pattern routing.
+	if resp, err := http.Get(ts.URL + "/api/pause"); err != nil || resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("GET /api/pause = %v %d, want 405", err, resp.StatusCode)
+	}
+}
+
+func TestProgressStreamEmitsFramesAndEndsOnDisconnect(t *testing.T) {
+	ts, _, _, _, _, _ := newServer(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/progress", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /api/progress: %v", err)
+	}
+	defer resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
+		t.Fatalf("Content-Type = %q, want text/event-stream", ct)
+	}
+
+	// The first frame is immediate: one "data: {...}" line plus the
+	// event terminator.
+	br := bufio.NewReader(resp.Body)
+	line, err := br.ReadString('\n')
+	if err != nil {
+		t.Fatalf("reading first frame: %v", err)
+	}
+	if !strings.HasPrefix(line, "data: ") {
+		t.Fatalf("first line = %q, want an SSE data frame", line)
+	}
+	var f frame
+	if err := json.Unmarshal([]byte(strings.TrimSuffix(strings.TrimPrefix(line, "data: "), "\n")), &f); err != nil {
+		t.Fatalf("frame does not parse: %v", err)
+	}
+	if f.Counts.Queued != 0 {
+		t.Errorf("empty-queue frame counts = %+v", f.Counts)
+	}
+	if _, err := br.ReadString('\n'); err != nil {
+		t.Fatalf("frame terminator missing: %v", err)
+	}
+
+	// A disconnected client must not leak the handler goroutine.
+	cancel()
+	done := make(chan struct{})
+	go func() {
+		io.Copy(io.Discard, resp.Body)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("SSE handler did not return after the client went away")
+	}
+}
+
+func TestCancelCommandSignalsOperatorStop(t *testing.T) {
+	ts, _, tr, _, input, _ := newServer(t)
+	source := filepath.Join(input, "movie.mkv")
+
+	_, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tr.Start(inflight.Entry{SourcePath: source}, cancel)
+
+	var status map[string]string
+	if resp := postJSON(t, ts.URL+"/api/cancel", `{"source_path":"`+source+`"}`, &status); resp.StatusCode != http.StatusOK || status["status"] != "cancelled" {
+		t.Fatalf("cancel = %d %v, want 200 cancelled", resp.StatusCode, status)
+	}
+	if !tr.OperatorCancelled(source) {
+		t.Error("command cancel did not mark the tracker entry")
+	}
+
+	// Idempotent while the worker still owns the teardown: the entry
+	// survives until the worker finishes the job.
+	if resp := postJSON(t, ts.URL+"/api/cancel", `{"source_path":"`+source+`"}`, &status); resp.StatusCode != http.StatusOK {
+		t.Fatalf("second cancel = %d, want 200 (stop already in motion)", resp.StatusCode)
+	}
+
+	// Once the worker is done, there is nothing to cancel.
+	tr.Finish(source)
+	if resp := postJSON(t, ts.URL+"/api/cancel", `{"source_path":"`+source+`"}`, &status); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("cancel after finish = %d, want 404", resp.StatusCode)
+	}
+
+	if resp := postJSON(t, ts.URL+"/api/cancel", `{"source_path":"`+filepath.Join(input, "gone.mkv")+`"}`, &status); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("cancel of an unknown source = %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestRearmCommandUnparksAndClearsSidecar(t *testing.T) {
+	ts, q, _, _, input, output := newServer(t)
+	source := filepath.Join(input, "movie.mkv")
+	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	final := discovery.FinalOutputPath(output, "movie.mkv")
+
+	q.Enqueue(source, filepath.Join(output, ".processing", "movie.m4v"), "movie.mkv", false)
+	q.MarkFailed(source, "boom", 1) // parks at max=1
+	if err := state.Save(state.SidecarPath(final), &state.FailureRecord{SourcePath: source, Attempts: 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	var status map[string]string
+	if resp := postJSON(t, ts.URL+"/api/rearm", `{"source_path":"`+source+`"}`, &status); resp.StatusCode != http.StatusOK || status["status"] != "rearmed" {
+		t.Fatalf("rearm = %d %v, want 200 rearmed", resp.StatusCode, status)
+	}
+	if job := q.Dequeue(); job == nil || job.Attempts != 0 {
+		t.Fatalf("re-armed job = %+v, want dequeuable with a fresh budget", job)
+	}
+	if _, err := os.Stat(state.SidecarPath(final)); !os.IsNotExist(err) {
+		t.Error("re-arm left the sidecar behind; a restart would resurrect the parked state")
+	}
+
+	if resp := postJSON(t, ts.URL+"/api/rearm", `{"source_path":"`+source+`"}`, &status); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("rearm with nothing parked = %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestReencodeCommand(t *testing.T) {
+	ts, q, tr, jrnl, input, output := newServer(t)
+	source := filepath.Join(input, "movie.mkv")
+	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	final := discovery.FinalOutputPath(output, "movie.mkv")
+	if err := jrnl.Append(journal.Record{
+		SourcePath: source, OutputPath: final,
+		SourceSize: 6, SourceModTime: time.Now(), Witnessed: true, DurationMs: 1500,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Happy path: re-enqueued with a fresh budget.
+	var status map[string]string
+	if resp := postJSON(t, ts.URL+"/api/reencode", `{"output_path":"`+final+`"}`, &status); resp.StatusCode != http.StatusAccepted || status["status"] != "queued" {
+		t.Fatalf("reencode = %d %v, want 202 queued", resp.StatusCode, status)
+	}
+	job := q.Dequeue()
+	if job == nil || job.SourcePath != source {
+		t.Fatalf("re-encode enqueued %+v, want the journaled source", job)
+	}
+	if job.Attempts != 0 {
+		t.Errorf("re-encode attempts = %d, want a fresh budget", job.Attempts)
+	}
+	q.MarkDone(source)
+
+	// A failure record against the output dies with the command —
+	// same semantics as the planner's re-arm.
+	q.MarkCancelled(source, "cancelled by operator")
+	if err := state.Save(state.SidecarPath(final), &state.FailureRecord{SourcePath: source, Attempts: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if resp := postJSON(t, ts.URL+"/api/reencode", `{"output_path":"`+final+`"}`, &status); resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("reencode over a parked job = %d, want 202", resp.StatusCode)
+	}
+	if _, err := os.Stat(state.SidecarPath(final)); !os.IsNotExist(err) {
+		t.Error("re-encode left a failure record behind")
+	}
+	if job := q.Dequeue(); job == nil || job.Attempts != 0 {
+		t.Fatalf("re-encode of a parked job = %+v, want re-enqueued fresh", job)
+	}
+	q.MarkDone(source)
+
+	// Unknown output: the journal is the identity oracle.
+	if resp := postJSON(t, ts.URL+"/api/reencode", `{"output_path":"`+filepath.Join(output, "nope.m4v")+`"}`, &status); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("reencode of an unknown output = %d, want 404", resp.StatusCode)
+	}
+
+	// Vanished source: a re-encode needs the source to exist.
+	if err := os.Remove(source); err != nil {
+		t.Fatal(err)
+	}
+	if resp := postJSON(t, ts.URL+"/api/reencode", `{"output_path":"`+final+`"}`, &status); resp.StatusCode != http.StatusGone {
+		t.Fatalf("reencode with a vanished source = %d, want 410", resp.StatusCode)
+	}
+
+	// Already running: refuse rather than silently swallow the command.
+	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tr.Start(inflight.Entry{SourcePath: source}, cancel)
+	if resp := postJSON(t, ts.URL+"/api/reencode", `{"output_path":"`+final+`"}`, &status); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("reencode while running = %d, want 409", resp.StatusCode)
+	}
+}
+
+func TestHistoryEndpointReturnsNewestWithAverage(t *testing.T) {
+	ts, _, _, jrnl, input, output := newServer(t)
+
+	appendRec := func(name string, dur int64) {
+		if err := jrnl.Append(journal.Record{
+			SourcePath:  filepath.Join(input, name+".mkv"),
+			OutputPath:  filepath.Join(output, name+".m4v"),
+			SourceSize:  1,
+			Witnessed:   true,
+			DurationMs:  dur,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendRec("a", 1000)
+	appendRec("b", 3000)
+	appendRec("c", 0) // pre-ADR-0003-style entry: duration unknown
+
+	var h historyResponse
+	getJSON(t, ts.URL+"/api/history", &h)
+	if len(h.Entries) != 3 {
+		t.Fatalf("entries = %d, want 3", len(h.Entries))
+	}
+	if base := filepath.Base(h.Entries[0].OutputPath); base != "c.m4v" {
+		t.Errorf("newest entry = %q, want c.m4v first", base)
+	}
+	if h.Entries[0].DurationMs != 0 {
+		t.Errorf("legacy entry duration = %d, want 0 (unknown)", h.Entries[0].DurationMs)
+	}
+	if h.AvgDurationMs != 2000 { // mean over entries with a duration only
+		t.Errorf("avg_duration_ms = %d, want 2000", h.AvgDurationMs)
+	}
+
+	// limit bounds the window; out-of-range values clamp.
+	getJSON(t, ts.URL+"/api/history?limit=1", &h)
+	if len(h.Entries) != 1 || filepath.Base(h.Entries[0].OutputPath) != "c.m4v" {
+		t.Fatalf("limit=1 returned %+v", h.Entries)
+	}
+	getJSON(t, ts.URL+"/api/history?limit=0", &h)
+	if len(h.Entries) != 1 {
+		t.Fatalf("limit=0 returned %d entries, want the clamp to 1", len(h.Entries))
+	}
+	getJSON(t, ts.URL+"/api/history?limit=9999", &h)
+	if len(h.Entries) != 3 {
+		t.Fatalf("limit=9999 returned %d entries, want all 3 (cap only bounds)", len(h.Entries))
+	}
+}
+
+func TestMethodGuardsRejectWrongVerbs(t *testing.T) {
+	ts, _, _, _, _, _ := newServer(t)
+
+	for _, path := range []string{"/api/pause", "/api/resume", "/api/cancel", "/api/rearm", "/api/reencode"} {
+		if resp, err := http.Get(ts.URL + path); err != nil || resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Errorf("GET %s = %v %d, want 405", path, err, resp.StatusCode)
+		}
+	}
+	if resp, err := http.Post(ts.URL+"/api/queue", "application/json", strings.NewReader("{}")); err != nil || resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("POST /api/queue = %v %d, want 405", err, resp.StatusCode)
+	}
+}
