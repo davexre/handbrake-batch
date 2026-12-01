@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"handbrake-batch/watcher/internal/journal"
 	"handbrake-batch/watcher/internal/queue"
@@ -44,6 +45,12 @@ type Planner struct {
 
 	mu     sync.Mutex
 	rearms map[string]bool // source paths whose next stable report re-arms
+
+	// skips counts oracle skips since process start (both the
+	// fingerprint match and the inferred-completion branch) for the
+	// dashboard's metrics (ADR 0003). Runtime telemetry, deliberately
+	// not durable: restart re-evaluates the tree and re-counts.
+	skips atomic.Int64
 }
 
 // New creates a Planner. inputDir/outputDir/processingDir mirror the
@@ -69,6 +76,22 @@ func OutputName(rel string) string {
 	return strings.TrimSuffix(rel, filepath.Ext(rel)) + ".m4v"
 }
 
+// FinalOutputPath maps an input-relative path to its mirrored final
+// output path — the atomic-publish destination, and the base for the
+// sidecar and journal keys. Shared by the planner, the worker, and the
+// HTTP API (ADR 0003) so the final path is derived in exactly one
+// place.
+func FinalOutputPath(outputDir, rel string) string {
+	return filepath.Join(outputDir, OutputName(rel))
+}
+
+// ProcessingOutputPath maps an input-relative path to its .processing
+// staging path — where HandBrakeCLI writes before the atomic move, and
+// the output path a job carries through the queue.
+func ProcessingOutputPath(processingDir, rel string) string {
+	return filepath.Join(processingDir, OutputName(rel))
+}
+
 // OnChange records that a source file changed on disk. Its next stable
 // report re-arms the job: a fresh encode with a fresh attempt budget
 // (GLOSSARY: re-arm). The poller calls this for every observed change of
@@ -91,6 +114,12 @@ func (p *Planner) takeRearm(sourcePath string) bool {
 	return false
 }
 
+// SkipCount returns the number of files the skip oracle has passed over
+// since process start — the dashboard's skipped metric (ADR 0003).
+func (p *Planner) SkipCount() int64 {
+	return p.skips.Load()
+}
+
 // OnStable applies the durable-state decision tree to one stable file
 // and enqueues, restores, re-arms, or skips it accordingly.
 func (p *Planner) OnStable(sourcePath string) {
@@ -98,8 +127,8 @@ func (p *Planner) OnStable(sourcePath string) {
 	if relErr != nil {
 		rel = sourcePath
 	}
-	final := filepath.Join(p.outputDir, OutputName(rel))
-	processing := filepath.Join(p.processingDir, OutputName(rel))
+	final := FinalOutputPath(p.outputDir, rel)
+	processing := ProcessingOutputPath(p.processingDir, rel)
 
 	rearm := p.takeRearm(sourcePath)
 
@@ -116,6 +145,7 @@ func (p *Planner) OnStable(sourcePath string) {
 		rec, ok := p.journal.Get(final)
 		switch {
 		case ok && rec.Matches(sourcePath, info.Size(), info.ModTime()):
+			p.skips.Add(1)
 			log.Printf("skip: output exists and source unchanged since its encode: file=%s output=%s",
 				sourcePath, final)
 			return
@@ -133,6 +163,7 @@ func (p *Planner) OnStable(sourcePath string) {
 			}); err != nil {
 				log.Printf("warning: recording inferred completion failed: file=%s err=%v", sourcePath, err)
 			}
+			p.skips.Add(1)
 			log.Printf("skip: output predates journal, recording inferred completion: file=%s output=%s",
 				sourcePath, final)
 			return

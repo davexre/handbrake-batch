@@ -216,8 +216,10 @@ func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 
 	// Final output path (under /output/<mirrored-path>), derived from the
 	// job's relative path. The encoding writes to /output/.processing/...
-	// first, then gets moved here on success.
-	finalOutputPath := filepath.Join(cfg.OutputDir, discovery.OutputName(job.RelativePath))
+	// first, then gets moved here on success. Both paths come from the
+	// shared discovery derivations so the worker, the planner, and the
+	// API can never disagree about them.
+	finalOutputPath := discovery.FinalOutputPath(cfg.OutputDir, job.RelativePath)
 
 	// The completion journal records the source as it stood at encode
 	// start (ADR 0002: size+mtime at encode time); the skip oracle
