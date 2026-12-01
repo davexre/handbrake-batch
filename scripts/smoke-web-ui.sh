@@ -1,0 +1,174 @@
+#!/bin/bash
+# Process-level smoke test for the dashboard and HTTP API (ADR 0003).
+# Drives the real watcher binary against fake HandBrakeCLI/ffprobe and
+# exercises the operator surface over HTTP, the way an operator would:
+#
+#   run 1  page + frame + SSE   the dashboard reads real queue state
+#          pause               a file dropped while paused stays queued
+#          resume + encode     the file publishes and journals a duration
+#          cancel              the in-flight encode parks with its
+#                              budget kept and a sidecar written
+#          re-arm              the parked job finishes with a fresh budget
+#   run 2  restart             the startup scan skips both completed
+#                              files (journal oracle) and the skipped
+#                              count shows in the frame
+#          re-encode           a completed job encodes again by command
+#
+# Usage: scripts/smoke-web-ui.sh   (from anywhere in the repo)
+#        SMOKE_API_PORT=18080 can override the API port.
+set -euo pipefail
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+# Normalize the temp base: a TMPDIR with a trailing slash would otherwise
+# produce a double slash inside every path — harmless to the kernel, but
+# journal keys are Go-cleaned paths, so string comparisons against
+# hand-built paths would silently miss.
+BASE="${TMPDIR:-/tmp}"; BASE="${BASE%/}"
+TMP="$(mktemp -d "$BASE/wt-smoke-ui.XXXXXX")"
+IN="$TMP/input"; OUT="$TMP/output"; CFG="$TMP/config"
+API="${SMOKE_API_PORT:-18080}"
+mkdir -p "$IN" "$OUT" "$CFG"
+cleanup() {
+  kill -TERM ${WPID:-0} 2>/dev/null || true
+  [ "${SMOKE_KEEP:-0}" = "1" ] || rm -rf "$TMP"
+}
+trap cleanup EXIT
+
+FIXTURE="$(ls "$REPO"/watcher/internal/selection/testdata/case_01_*.json | head -1)"
+
+# fake ffprobe: prints the fixture regardless of input.
+cat > "$TMP/ffprobe.sh" <<EOF
+#!/bin/sh
+cat "$FIXTURE"
+EOF
+chmod +x "$TMP/ffprobe.sh"
+
+# fake HandBrakeCLI: counts invocations, streams a progress frame,
+# sleeps long enough to be observably in-flight, writes the -o output,
+# "succeeds".
+cat > "$TMP/handbrake.sh" <<'EOF'
+#!/bin/sh
+echo run >> "$HBLOG"
+out=""; prev=""
+for a in "$@"; do
+  if [ "$prev" = "-o" ]; then out="$a"; fi
+  prev="$a"
+done
+printf '%s\r' 'Encoding: task 1 of 1, 50.00 % (x fps)'
+sleep 4
+echo 'libhb: work result = 0'
+[ -n "$out" ] && : > "$out"
+exit 0
+EOF
+chmod +x "$TMP/handbrake.sh"
+
+export HBLOG="$TMP/hb.log"; : > "$HBLOG"
+export HAND_BRAKE="$TMP/handbrake.sh"
+export FFPROBE="$TMP/ffprobe.sh"
+export STABILITY_SECONDS=1
+export POLL_INTERVAL=300ms
+export MAX_ATTEMPTS=2
+export API_PORT="$API"
+
+run_watcher() {  # run_watcher <logfile>
+  "$TMP/watcher" -input-dir "$IN" -output-dir "$OUT" >> "$1" 2>&1 &
+  WPID=$!
+}
+
+wait_for() {  # wait_for <condition-cmd> <desc>
+  for _ in $(seq 1 90); do
+    if [ "$(eval "$1")" = "yes" ]; then return 0; fi
+    sleep 0.5
+  done
+  echo "FAIL: timed out waiting for: $2"; return 1
+}
+
+invocations() { wc -l < "$HBLOG" | tr -d ' '; }
+frame() { curl -s "http://127.0.0.1:$API/api/queue"; }
+post() {  # post <path> <json> <want-substring>
+  curl -s -X POST -H 'Content-Type: application/json' -d "$2" "http://127.0.0.1:$API$1"
+}
+
+echo "== build =="
+(cd "$REPO/watcher" && go build -o "$TMP/watcher" ./cmd/watcher)
+
+echo "== run 1: dashboard up =="
+run_watcher "$TMP/run1.log"
+wait_for 'curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:$API/api/queue" | grep -q 200 && echo yes || echo no' "API to serve /api/queue"
+
+curl -s "http://127.0.0.1:$API/" | grep -q "handbrake-batch" \
+  || { echo "FAIL: dashboard page missing"; exit 1; }
+frame | grep -q '"paused":false' \
+  || { echo "FAIL: fresh frame not unpaused"; exit 1; }
+# --max-time makes curl exit 28 after the window even on success, which
+# pipefail would turn into a failure — capture first, assert on the
+# captured text.
+SSE_OUT="$(curl -s -N --max-time 2 "http://127.0.0.1:$API/api/progress")" || true
+printf '%s\n' "$SSE_OUT" | grep -q '^data: ' \
+  || { echo "FAIL: no SSE frame within 2s"; exit 1; }
+
+echo "== pause: a dropped file waits =="
+post /api/pause '{}' | grep -q '"status":"paused"' \
+  || { echo "FAIL: pause command"; exit 1; }
+frame | grep -q '"paused":true' || { echo "FAIL: pause not visible in frame"; exit 1; }
+printf 'media-bytes-v1' > "$IN/movie.mkv"
+wait_for 'frame | grep -q "movie.mkv" && frame | grep -q "\"running\":\[\]" && echo yes || echo no' \
+  "movie.mkv queued but not running while paused"
+
+echo "== resume: the file encodes and publishes =="
+post /api/resume '{}' | grep -q '"status":"resumed"' \
+  || { echo "FAIL: resume command"; exit 1; }
+wait_for '[ -e "$OUT/movie.m4v" ] && echo yes || echo no' "movie.m4v published"
+COUNT1=$(invocations)
+
+echo "== cancel: the running encode parks =="
+printf 'media-b' > "$IN/other.mkv"
+wait_for 'frame | grep -q "other.mkv" && frame | grep -q "\"progress\"" && echo yes || echo no' "other.mkv running"
+SRC=$(frame | tr ',' '\n' | sed -n 's/.*"source_path":"\([^"]*other\.mkv\)".*/\1/p' | head -1)
+[ -n "$SRC" ] || { echo "FAIL: could not read source path from frame"; exit 1; }
+post /api/cancel "{\"source_path\":\"$SRC\"}" | grep -q '"status":"cancelled"' \
+  || { echo "FAIL: cancel command"; exit 1; }
+wait_for 'frame | grep -q "cancelled by operator" && echo yes || echo no' "the cancelled job to park"
+[ -f "$OUT/other.m4v.failed" ] \
+  || { echo "FAIL: no sidecar after cancel (parked state not durable)"; exit 1; }
+
+echo "== re-arm: fresh budget, finishes =="
+post /api/rearm "{\"source_path\":\"$SRC\"}" | grep -q '"status":"rearmed"' \
+  || { echo "FAIL: rearm command"; exit 1; }
+wait_for '[ -e "$OUT/other.m4v" ] && echo yes || echo no' "other.m4v published after re-arm"
+[ -f "$OUT/other.m4v.failed" ] \
+  && { echo "FAIL: sidecar survived re-arm + success"; exit 1; }
+
+echo "== history: durations and average =="
+curl -s "http://127.0.0.1:$API/api/history" | grep -q '"duration_ms":[0-9]' \
+  || { echo "FAIL: no duration in history"; exit 1; }
+curl -s "http://127.0.0.1:$API/api/history" | grep -q '"avg_duration_ms":[0-9]' \
+  || { echo "FAIL: no average duration"; exit 1; }
+COUNT2=$(invocations)
+
+echo "== run 2: restart skips and counts =="
+kill -TERM $WPID; wait $WPID 2>/dev/null || true
+run_watcher "$TMP/run2.log"
+wait_for 'frame | grep -q "\"skipped\":2" && echo yes || echo no' "startup scan to skip both completed files"
+COUNT3=$(invocations)
+[ "$COUNT3" = "$COUNT2" ] \
+  || { echo "FAIL: restart re-encoded ($COUNT2 -> $COUNT3)"; exit 1; }
+
+echo "== re-encode: a completed job encodes again =="
+# Take the output_path from the history the way the dashboard does — the
+# journal's own recorded key, never a hand-built path.
+FINAL="$(curl -s "http://127.0.0.1:$API/api/history?limit=2" | tr ',' '\n' | sed -n 's/.*"output_path":"\([^"]*movie\.m4v\)".*/\1/p' | head -1)"
+[ -n "$FINAL" ] || { echo "FAIL: movie.m4v missing from history"; exit 1; }
+RESP="$(post /api/reencode "{\"output_path\":\"$FINAL\"}")"
+echo "$RESP" | grep -q '"status":"queued"' \
+  || { echo "FAIL: reencode command: $RESP"; echo "  (SMOKE_KEEP=1 preserves $TMP)"; exit 1; }
+wait_for '[ "$(invocations)" -gt "$COUNT3" ] && echo yes || echo no' "the re-encode to run"
+wait_for '[ -e "$OUT/movie.m4v" ] && [ "$(invocations)" -gt "$COUNT3" ] && echo yes || echo no' "movie.m4v republished"
+COUNT4=$(invocations)
+kill -TERM $WPID; wait $WPID 2>/dev/null || true
+
+J="$OUT/.history.jsonl"
+ENTRIES=$(wc -l < "$J" | tr -d ' ')
+[ "$ENTRIES" -eq 3 ] || { echo "FAIL: journal has $ENTRIES entries, want 3 (movie, other, movie re-encode)"; exit 1; }
+
+echo "SMOKE OK: encode=$COUNT1 after-cancel=$COUNT2 restart-skip=$COUNT3 reencode=$COUNT4 journal=$ENTRIES"
