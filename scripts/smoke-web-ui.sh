@@ -9,6 +9,9 @@
 #          cancel              the in-flight encode parks with its
 #                              budget kept and a sidecar written
 #          re-arm              the parked job finishes with a fresh budget
+#          source change       a file overwritten mid-encode (Sonarr
+#                              upgrade) shows as re-arming — never
+#                              vanishing — then re-encodes once stable
 #   run 2  restart             the startup scan skips both completed
 #                              files (journal oracle) and the skipped
 #                              count shows in the frame
@@ -146,29 +149,43 @@ curl -s "http://127.0.0.1:$API/api/history" | grep -q '"avg_duration_ms":[0-9]' 
   || { echo "FAIL: no average duration"; exit 1; }
 COUNT2=$(invocations)
 
+echo "== source change mid-encode: visible as re-arming =="
+printf 'mid-v1' > "$IN/mid.mkv"
+wait_for 'frame | grep -q "mid.mkv" && frame | grep -q "\"progress\"" && echo yes || echo no' "mid.mkv running"
+# A Sonarr-style quality upgrade overwriting the file mid-encode: the
+# watcher stops the stale encode and promises a fresh one once the file
+# re-stabilizes. That promise must be visible as re-arming — the soak
+# found the file used to vanish from the dashboard for the whole window.
+printf 'mid-v2-longer-higher-quality-rip' > "$IN/mid.mkv"
+wait_for 'frame | grep -Eq "\"rearming\":\[[^]]*mid\.mkv" && echo yes || echo no' "the changed source to show as re-arming"
+[ -f "$OUT/mid.m4v.failed" ] \
+  && { echo "FAIL: source-change cancel wrote a sidecar (it is not a failure)"; exit 1; }
+wait_for '[ -e "$OUT/mid.m4v" ] && echo yes || echo no' "mid.m4v re-encoded once stable"
+COUNT3=$(invocations)
+
 echo "== run 2: restart skips and counts =="
 kill -TERM $WPID; wait $WPID 2>/dev/null || true
 run_watcher "$TMP/run2.log"
-wait_for 'frame | grep -q "\"skipped\":2" && echo yes || echo no' "startup scan to skip both completed files"
-COUNT3=$(invocations)
-[ "$COUNT3" = "$COUNT2" ] \
-  || { echo "FAIL: restart re-encoded ($COUNT2 -> $COUNT3)"; exit 1; }
+wait_for 'frame | grep -q "\"skipped\":3" && echo yes || echo no' "startup scan to skip all three completed files"
+COUNT4=$(invocations)
+[ "$COUNT4" = "$COUNT3" ] \
+  || { echo "FAIL: restart re-encoded ($COUNT3 -> $COUNT4)"; exit 1; }
 
 echo "== re-encode: a completed job encodes again =="
 # Take the output_path from the history the way the dashboard does — the
 # journal's own recorded key, never a hand-built path.
-FINAL="$(curl -s "http://127.0.0.1:$API/api/history?limit=2" | tr ',' '\n' | sed -n 's/.*"output_path":"\([^"]*movie\.m4v\)".*/\1/p' | head -1)"
+FINAL="$(curl -s "http://127.0.0.1:$API/api/history?limit=100" | tr ',' '\n' | sed -n 's/.*"output_path":"\([^"]*movie\.m4v\)".*/\1/p' | head -1)"
 [ -n "$FINAL" ] || { echo "FAIL: movie.m4v missing from history"; exit 1; }
 RESP="$(post /api/reencode "{\"output_path\":\"$FINAL\"}")"
 echo "$RESP" | grep -q '"status":"queued"' \
   || { echo "FAIL: reencode command: $RESP"; echo "  (SMOKE_KEEP=1 preserves $TMP)"; exit 1; }
-wait_for '[ "$(invocations)" -gt "$COUNT3" ] && echo yes || echo no' "the re-encode to run"
-wait_for '[ -e "$OUT/movie.m4v" ] && [ "$(invocations)" -gt "$COUNT3" ] && echo yes || echo no' "movie.m4v republished"
-COUNT4=$(invocations)
+wait_for '[ "$(invocations)" -gt "$COUNT4" ] && echo yes || echo no' "the re-encode to run"
+wait_for '[ -e "$OUT/movie.m4v" ] && [ "$(invocations)" -gt "$COUNT4" ] && echo yes || echo no' "movie.m4v republished"
+COUNT5=$(invocations)
 kill -TERM $WPID; wait $WPID 2>/dev/null || true
 
 J="$OUT/.history.jsonl"
 ENTRIES=$(wc -l < "$J" | tr -d ' ')
-[ "$ENTRIES" -eq 3 ] || { echo "FAIL: journal has $ENTRIES entries, want 3 (movie, other, movie re-encode)"; exit 1; }
+[ "$ENTRIES" -eq 4 ] || { echo "FAIL: journal has $ENTRIES entries, want 4 (movie, other, mid, movie re-encode)"; exit 1; }
 
-echo "SMOKE OK: encode=$COUNT1 after-cancel=$COUNT2 restart-skip=$COUNT3 reencode=$COUNT4 journal=$ENTRIES"
+echo "SMOKE OK: encode=$COUNT1 after-cancel=$COUNT2 rearm-visible=$COUNT3 restart-skip=$COUNT4 reencode=$COUNT5 journal=$ENTRIES"

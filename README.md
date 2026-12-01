@@ -63,7 +63,7 @@ with auth, or firewall rules).
 | Route | What it does |
 |---|---|
 | `GET /` | The dashboard: one embedded page, no build tooling |
-| `GET /api/queue` | Queue snapshot: paused flag, counts (queued / running / parked / skipped), running jobs with live progress, queued and parked jobs |
+| `GET /api/queue` | Queue snapshot: paused flag, counts (queued / running / re-arming / parked / skipped), running jobs with live progress, sources re-arming after a change, queued and parked jobs |
 | `GET /api/progress` | The same snapshot streamed over Server-Sent Events, one frame per second |
 | `GET /api/history?limit=20` | Recent completions from the journal with encode durations and their rolling average (limit capped at 100) |
 | `POST /api/pause` / `POST /api/resume` | Queue commands: workers finish in-flight encodes, then start nothing new. Pause is **not** remembered across restarts |
@@ -71,7 +71,11 @@ with auth, or firewall rules).
 | `POST /api/rearm` `{"source_path": "…"}` | Re-arm a parked job: fresh encode, fresh budget, failure record cleared |
 | `POST /api/reencode` `{"output_path": "…"}` | Re-encode a completed job: the source must still exist; a fresh encode atomically replaces the existing output |
 
-Command semantics follow `GLOSSARY.md`. Two restart notes: a cancelled
+Command semantics follow `GLOSSARY.md`. A source that changes mid-encode
+(e.g. a Sonarr upgrade) shows as **re-arming** — *source changed; will
+re-encode once stable* — from the stop until it re-enters the queue,
+instead of vanishing for its stability window; it is deliberately not
+counted as queued. Two restart notes: a cancelled
 job's *remaining* budget is restored like any other failure state
 (ADR 0002) — an unspent budget resumes retrying after a restart, a
 spent one stays parked; and the skipped count is process-lifetime
@@ -170,7 +174,9 @@ the newer file.
 
 This means an in-flight encode is never silently left running against a
 stale file, and a `.failed` sidecar is not written for a cancellation — the
-file is simply re-processed once stable.
+file is simply re-processed once stable. Until it re-stabilizes, the
+dashboard lists it under **Re-arming** (not queued — the stability window
+exists precisely because the file is not ready).
 
 An upgrade that lands while the watcher is *stopped* is caught on the next
 startup scan: the journal's recorded fingerprint no longer matches the new
