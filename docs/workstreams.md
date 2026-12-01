@@ -9,31 +9,19 @@ before planning anything — it is the status source of truth.
 |---|------------|-----------------|-----|--------|
 | 1 | Absorb hbbatch into the Go watcher — behavior-preserving port, verified against a bash oracle | [ADR 0001](adr/0001-absorb-hbbatch-into-watcher.md) | #6 | Merged 2026-12-01 |
 | 2 | Durable state — `.failed` sidecars + JSONL completion journal (skip oracle, inferred-completion bootstrap, re-arm fix) | [ADR 0002](adr/0002-sidecars-and-journal-state-model.md) | #7 | Complete on branch `durable-state`; awaiting operator soak, then merge |
-| 3 | Web UI / HTTP API — queue dashboard + basic metrics | to be recorded as ADR 0003 (open decisions below) | — | Not started |
+| 3 | Web UI / HTTP API — queue dashboard + basic metrics | [ADR 0003](adr/0003-dashboard-and-http-api.md) | — | Decisions recorded; implementation not started |
 
 Roadmap items beyond workstream 3 (README "Roadmap") are unsequenced:
 Plex/Jellyfin rescan notifications, metadata lookup / renaming,
 per-content-type preset routing.
 
-## Workstream 3: open decisions
+## Workstream 3: decisions
 
-Answer before planning; record the answers as ADR 0003. A missing
-decision is a question to ask the operator, never a silent guess.
-
-- **HTTP surface** — stdlib `net/http`, or a router (chi / echo)?
-- **Dashboard transport** for live encode progress — polling, SSE, or
-  WebSocket?
-- **Auth** — none (LAN-only media server), or a token?
-- **"Basic metrics"** — counts only (queued / running / parked /
-  skipped), or timings as well?
-- **Port exposure** — the container currently publishes nothing; where
-  does the API surface land in `docker-compose.yml`?
-- **Read surface to build** — the queue has no snapshot API, the journal
-  has no enumeration, and live progress sits in a private map in
-  `cmd/watcher/main.go` (the `encodeInFlight` entry — `progress`,
-  `cancel`, output paths — was built for the dashboard). The UI
-  workstream adds these; decide whether they live on the packages or
-  behind a new one.
-- **Already decided** — Pause is not remembered across restarts
-  (GLOSSARY); the dashboard reads state that is durable by design
-  (ADR 0002 was its prerequisite — the state model that motivated it).
+The open questions were answered by the operator on 2026-12-01 and are
+recorded in [ADR 0003](adr/0003-dashboard-and-http-api.md): stdlib
+net/http, SSE live progress, no auth (LAN-only trust model), counts +
+encode durations as the metrics, `ports: "${API_PORT:-8080}:8080"`, the
+read surface on the owning packages, and an embedded static page. Already
+decided going in: the dashboard's commands are Pause (not remembered
+across restarts), Cancel, and Re-encode (GLOSSARY), and it reads state
+that is durable by design — ADR 0002 was its prerequisite.
