@@ -38,6 +38,11 @@ type Record struct {
 	SourceModTime time.Time `json:"source_mtime"`
 	CompletedAt   time.Time `json:"completed_at"`
 	Witnessed     bool      `json:"witnessed"`
+	// DurationMs is the job's encode duration in milliseconds, stamped
+	// at completion (dashboard metrics, ADR 0003). Additive field:
+	// pre-existing and inferred entries read as zero, which the
+	// dashboard shows as unknown rather than wrong.
+	DurationMs int64 `json:"duration_ms,omitempty"`
 }
 
 // Matches reports whether a source file is unchanged since this record's
@@ -156,6 +161,25 @@ func (j *Journal) Len() int {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return len(j.records)
+}
+
+// Recent returns up to n records, newest first — the dashboard's
+// completion history (ADR 0003). Records are kept in append order
+// (oldest first), so newest-first is a bounded reverse walk.
+func (j *Journal) Recent(n int) []Record {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if n <= 0 || len(j.records) == 0 {
+		return nil
+	}
+	if n > len(j.records) {
+		n = len(j.records)
+	}
+	out := make([]Record, n)
+	for i := 0; i < n; i++ {
+		out[i] = j.records[len(j.records)-1-i]
+	}
+	return out
 }
 
 // pruneLocked rewrites the journal keeping only the newest maxEntries
