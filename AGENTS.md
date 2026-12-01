@@ -19,6 +19,12 @@ mirrored output tree.
 - Decisions are ADRs, one per workstream; workstream status lives in
   `docs/workstreams.md`. When a decision is missing, surface the open
   list there and ask the operator.
+- Unsequenced future-work ideas are parked as GitHub Issues labeled
+  `parking-lot` — check `gh issue list --label parking-lot` whenever
+  new work is proposed or sequenced. Recording an idea means capturing
+  its motivation and today's open questions; the answers are operator
+  decisions, never a silent guess. Sequencing an item starts a
+  workstream (new ledger row + ADR) and closes the issue.
 - Commits are atomic, and the commit body carries design rationale —
   it is the recovery path for the next cold start.
 - Behavior changes land with their README updates and a `buildVersion`
