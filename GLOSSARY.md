@@ -56,6 +56,10 @@ _Avoid_: cooldown, delay
 Re-enqueue a parked or failed job when its source file's size or mtime changes.
 _Avoid_: reset, retry
 
+**Re-arming**:
+A source whose change has been observed (e.g. a Sonarr quality upgrade, possibly mid-encode) and which will re-enter the queue with a fresh attempt budget once it re-stabilizes; shown on the dashboard from the change until it re-enters the queue.
+_Avoid_: pending, waiting, lost
+
 **Heartbeat**:
 A file touched each watcher loop iteration; its mtime drives the container healthcheck.
 _Avoid_: health ping, keepalive
