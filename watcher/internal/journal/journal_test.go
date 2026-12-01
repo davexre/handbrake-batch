@@ -92,6 +92,75 @@ func TestAppendStampsCompletedAt(t *testing.T) {
 	}
 }
 
+func TestDurationRoundTripsThroughReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".history.jsonl")
+	j, err := Open(path, 100)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	withDuration := rec(7, 1)
+	withDuration.DurationMs = 251_000
+	if err := j.Append(withDuration); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	// A zero-duration record (inferred completion) stays byte-identical
+	// to the pre-ADR-0003 format — duration_ms is omitted entirely.
+	if err := j.Append(rec(8, 1)); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+
+	j2, err := Open(path, 100)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	got, ok := j2.Get("/output/movie7.m4v")
+	if !ok || got.DurationMs != 251_000 {
+		t.Fatalf("DurationMs = %d ok=%v after reopen, want 251000", got.DurationMs, ok)
+	}
+
+	// A pre-ADR-0003 journal line (no duration_ms key) reads as zero —
+	// unknown, not wrong; no migration (ADR 0003).
+	legacy := `{"source_path":"/input/movie9.mkv","output_path":"/output/movie9.m4v","source_size":1,"source_mtime":"2026-12-01T10:00:00Z","completed_at":"2026-12-01T10:05:00Z","witnessed":true}`
+	if err := os.WriteFile(path, []byte(legacy+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	j3, err := Open(path, 100)
+	if err != nil {
+		t.Fatalf("reopen legacy: %v", err)
+	}
+	got3, ok := j3.Get("/output/movie9.m4v")
+	if !ok || got3.DurationMs != 0 {
+		t.Fatalf("legacy DurationMs = %d ok=%v, want zero without error", got3.DurationMs, ok)
+	}
+}
+
+func TestRecentReturnsNewestFirst(t *testing.T) {
+	j := openTest(t, 100)
+	for i := 1; i <= 5; i++ {
+		if err := j.Append(rec(i, int64(i))); err != nil {
+			t.Fatalf("Append %d: %v", i, err)
+		}
+	}
+
+	recent := j.Recent(3)
+	if len(recent) != 3 {
+		t.Fatalf("Recent(3) len = %d, want 3", len(recent))
+	}
+	wantOrder := []string{"/output/movie5.m4v", "/output/movie4.m4v", "/output/movie3.m4v"}
+	for i, want := range wantOrder {
+		if recent[i].OutputPath != want {
+			t.Errorf("Recent(3)[%d] = %q, want %q", i, recent[i].OutputPath, want)
+		}
+	}
+
+	if got := j.Recent(100); len(got) != 5 {
+		t.Errorf("Recent(100) len = %d, want all 5", len(got))
+	}
+	if got := j.Recent(0); got != nil {
+		t.Errorf("Recent(0) = %v, want nil", got)
+	}
+}
+
 func TestNewestRecordPerOutputWins(t *testing.T) {
 	j := openTest(t, 100)
 
