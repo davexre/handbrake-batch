@@ -29,10 +29,13 @@ type Job struct {
 
 // Queue is a thread-safe set of ready jobs. It dedupes by source path and
 // tracks parked jobs separately so they are not dequeued until re-armed.
+// Paused is deliberately in-memory only: a fresh Queue (i.e. a restart)
+// is never paused (GLOSSARY: Pause is not remembered across restarts).
 type Queue struct {
 	mu     sync.Mutex
 	ready  map[string]*Job // keyed by source path
 	parked map[string]*Job // keyed by source path
+	paused bool
 	nextID int64
 }
 
@@ -84,11 +87,16 @@ func (q *Queue) Enqueue(sourcePath, outputPath, relativePath string, reset bool)
 }
 
 // Dequeue returns the next pending job, or nil if none are ready. The job is
-// marked as running before being returned.
+// marked as running before being returned. While paused, Dequeue always
+// returns nil: workers finish their in-flight encodes, then start nothing
+// new until Resume (GLOSSARY: Pause).
 func (q *Queue) Dequeue() *Job {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
+	if q.paused {
+		return nil
+	}
 	for _, job := range q.ready {
 		if job.Status == StatusPending {
 			job.Status = StatusRunning
@@ -185,6 +193,62 @@ func (q *Queue) IsParked(sourcePath string) bool {
 	defer q.mu.Unlock()
 	_, ok := q.parked[sourcePath]
 	return ok
+}
+
+// Pause stops the queue from handing out new jobs; in-flight encodes run
+// to completion. Not persisted: a restart resumes (GLOSSARY: Pause).
+func (q *Queue) Pause() {
+	q.mu.Lock()
+	q.paused = true
+	q.mu.Unlock()
+}
+
+// Resume lifts a Pause; pending jobs become dequeuable again.
+func (q *Queue) Resume() {
+	q.mu.Lock()
+	q.paused = false
+	q.mu.Unlock()
+}
+
+// Paused reports whether the queue is paused.
+func (q *Queue) Paused() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.paused
+}
+
+// MarkCancelled parks a job immediately without spending an attempt —
+// the operator Cancel of GLOSSARY: the attempt budget is preserved
+// (unlike a failure, which increments, and a source-change cancel,
+// which resets), and the job stays parked until re-armed by command or
+// source change.
+func (q *Queue) MarkCancelled(sourcePath, lastError string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	job, ok := q.ready[sourcePath]
+	if !ok {
+		return
+	}
+	job.LastError = lastError
+	job.Status = StatusParked
+	q.parked[sourcePath] = job
+	delete(q.ready, sourcePath)
+}
+
+// Snapshot returns copies of the ready (pending + running) and parked
+// jobs — the dashboard read surface of ADR 0003. Copies, so readers
+// can never mutate queue state by looking at it.
+func (q *Queue) Snapshot() (ready, parked []Job) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, job := range q.ready {
+		ready = append(ready, *job)
+	}
+	for _, job := range q.parked {
+		parked = append(parked, *job)
+	}
+	return ready, parked
 }
 
 // Length returns the number of pending + running jobs in the ready set.
