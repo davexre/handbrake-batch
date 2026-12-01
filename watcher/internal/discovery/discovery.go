@@ -24,6 +24,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -130,6 +131,35 @@ func (p *Planner) takeRearm(sourcePath string) bool {
 // since process start — the dashboard's skipped metric (ADR 0003).
 func (p *Planner) SkipCount() int64 {
 	return p.skips.Load()
+}
+
+// PendingRearms returns the source paths with an unconsumed re-arm
+// mark: a change was observed (e.g. a Sonarr quality upgrade, possibly
+// mid-encode) and the file will re-enter the queue with a fresh budget
+// once it re-stabilizes. The dashboard shows these as re-arming — the
+// watcher's "will re-process once stable" promise used to be
+// console-log-only, and the file vanished from the UI between the
+// cancel and its re-enqueue.
+//
+// A mark whose source has vanished is consumed here instead of listed:
+// nothing can ever report a vanished file stable again, and a file
+// recreated at the same path re-marks itself via the poller's change
+// event. This also bounds the rearm map, which previously kept one
+// dead entry per mid-watch deletion.
+func (p *Planner) PendingRearms() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := []string{}
+	for source := range p.rearms {
+		if _, err := os.Stat(source); err != nil {
+			delete(p.rearms, source)
+			log.Printf("dropping re-arm mark for vanished source: file=%s", source)
+			continue
+		}
+		out = append(out, source)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // OnStable applies the durable-state decision tree to one stable file
