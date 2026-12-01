@@ -126,3 +126,99 @@ func TestRestoreFailedSeedsFromSidecar(t *testing.T) {
 		}
 	})
 }
+
+func TestPauseBlocksDequeueUntilResume(t *testing.T) {
+	q := NewQueue()
+	q.Enqueue("/in/a.mkv", "/proc/a.m4v", "a.mkv", false)
+	job := jobAt(t, q) // in-flight; Pause must never touch it
+
+	q.Pause()
+	if !q.Paused() {
+		t.Fatal("Paused = false after Pause")
+	}
+	q.Enqueue("/in/b.mkv", "/proc/b.m4v", "b.mkv", false)
+	if got := q.Dequeue(); got != nil {
+		t.Fatalf("Dequeue while paused returned %+v, want nil", got)
+	}
+
+	// Workers finish in-flight encodes: the running job stays owned by
+	// its worker, and its completion is unaffected by the pause.
+	q.Resume()
+	if q.Paused() {
+		t.Fatal("Paused = true after Resume")
+	}
+	pending := jobAt(t, q)
+	if pending.SourcePath != "/in/b.mkv" {
+		t.Fatalf("Dequeue after resume = %q, want the pending job", pending.SourcePath)
+	}
+	_ = job
+}
+
+func TestMarkCancelledParksWithoutSpendingAttempts(t *testing.T) {
+	q := NewQueue()
+	q.Enqueue("/in/a.mkv", "/proc/a.m4v", "a.mkv", false)
+	q.MarkFailed("/in/a.mkv", "boom", 5) // attempts=1, still ready
+	job := jobAt(t, q)
+
+	q.MarkCancelled("/in/a.mkv", "cancelled by operator")
+
+	if !q.IsParked("/in/a.mkv") {
+		t.Fatal("job not parked after an operator cancel")
+	}
+	if q.Length() != 0 {
+		t.Errorf("Length = %d, want the cancelled job out of the ready set", q.Length())
+	}
+	_, parkedJobs := q.Snapshot()
+	if len(parkedJobs) != 1 || parkedJobs[0].Attempts != 1 {
+		t.Fatalf("parked snapshot = %+v, want attempts preserved at 1", parkedJobs)
+	}
+	if parkedJobs[0].LastError != "cancelled by operator" {
+		t.Errorf("LastError = %q, want the cancel reason", parkedJobs[0].LastError)
+	}
+	_ = job
+
+	// Re-armable: the parked job comes back with a fresh budget.
+	if !q.Rearm("/in/a.mkv") {
+		t.Fatal("a cancelled job must remain re-armable")
+	}
+	rearmed := jobAt(t, q)
+	if rearmed.Attempts != 0 {
+		t.Errorf("Attempts = %d after re-arm, want a fresh budget", rearmed.Attempts)
+	}
+}
+
+func TestSnapshotReturnsCopiesSplitBySet(t *testing.T) {
+	q := NewQueue()
+	q.Enqueue("/in/a.mkv", "/proc/a.m4v", "a.mkv", false)
+	q.Enqueue("/in/b.mkv", "/proc/b.m4v", "b.mkv", false)
+	jobAt(t, q) // a.mkv running
+	q.Enqueue("/in/c.mkv", "/proc/c.m4v", "c.mkv", false)
+	q.MarkFailed("/in/c.mkv", "boom", 1) // parks at max=1
+
+	ready, parked := q.Snapshot()
+	if len(ready) != 2 || len(parked) != 1 {
+		t.Fatalf("snapshot sizes = ready:%d parked:%d, want 2/1", len(ready), len(parked))
+	}
+	bySource := map[string]Job{}
+	for _, job := range ready {
+		bySource[job.SourcePath] = job
+	}
+	if bySource["/in/a.mkv"].Status != StatusRunning {
+		t.Errorf("a.mkv status = %v, want running", bySource["/in/a.mkv"].Status)
+	}
+	if bySource["/in/b.mkv"].Status != StatusPending {
+		t.Errorf("b.mkv status = %v, want pending", bySource["/in/b.mkv"].Status)
+	}
+	if parked[0].SourcePath != "/in/c.mkv" || parked[0].Status != StatusParked {
+		t.Errorf("parked[0] = %+v, want c.mkv parked", parked[0])
+	}
+
+	// Copies: mutating a snapshot view must not leak into the queue.
+	ready[0].Attempts = 99
+	ready2, _ := q.Snapshot()
+	for _, job := range ready2 {
+		if job.Attempts == 99 {
+			t.Fatal("snapshot mutation leaked into queue state")
+		}
+	}
+}
