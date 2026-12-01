@@ -16,6 +16,12 @@
 #                              files (journal oracle) and the skipped
 #                              count shows in the frame
 #          re-encode           a completed job encodes again by command
+#          hold               a held queued job waits out its peers
+#                              AND a source upgrade; only Re-arm runs it
+#          order               queued files encode FIFO, and a manual
+#                              reorder is honored by the workers
+#   run 3  held restart        a held job restores as parked, never
+#                              encoding, until re-armed
 #
 # Usage: scripts/smoke-web-ui.sh   (from anywhere in the repo)
 #        SMOKE_API_PORT=18080 can override the API port.
@@ -46,17 +52,19 @@ cat "$FIXTURE"
 EOF
 chmod +x "$TMP/ffprobe.sh"
 
-# fake HandBrakeCLI: counts invocations, streams a progress frame,
-# sleeps long enough to be observably in-flight, writes the -o output,
-# "succeeds".
+# fake HandBrakeCLI: counts invocations and logs which source each run
+# encodes (the order phase asserts on that log), streams a progress
+# frame, sleeps long enough to be observably in-flight, writes the -o
+# output, "succeeds".
 cat > "$TMP/handbrake.sh" <<'EOF'
 #!/bin/sh
-echo run >> "$HBLOG"
-out=""; prev=""
+out=""; in=""; prev=""
 for a in "$@"; do
   if [ "$prev" = "-o" ]; then out="$a"; fi
+  if [ "$prev" = "-i" ]; then in="$a"; fi
   prev="$a"
 done
+echo "run $in" >> "$HBLOG"
 printf '%s\r' 'Encoding: task 1 of 1, 50.00 % (x fps)'
 sleep 4
 echo 'libhb: work result = 0'
@@ -182,10 +190,83 @@ echo "$RESP" | grep -q '"status":"queued"' \
 wait_for '[ "$(invocations)" -gt "$COUNT4" ] && echo yes || echo no' "the re-encode to run"
 wait_for '[ -e "$OUT/movie.m4v" ] && [ "$(invocations)" -gt "$COUNT4" ] && echo yes || echo no' "movie.m4v republished"
 COUNT5=$(invocations)
+
+echo "== hold: a queued job waits out encodes and upgrades =="
+post /api/pause '{}' > /dev/null
+printf 'h-a' > "$IN/h-a.mkv"; printf 'h-b' > "$IN/h-b.mkv"; printf 'h-c' > "$IN/h-c.mkv"
+wait_for 'frame | grep -q "\"queued\":3" && echo yes || echo no' "three files queued while paused"
+HOLD="$(frame | tr ',' '\n' | sed -n 's/.*"source_path":"\([^"]*h-b\.mkv\)".*/\1/p' | head -1)"
+[ -n "$HOLD" ] || { echo "FAIL: could not read h-b path from frame"; exit 1; }
+post /api/hold "{\"source_path\":\"$HOLD\"}" | grep -q '"status":"held"' \
+  || { echo "FAIL: hold command"; exit 1; }
+wait_for 'frame | grep -q "held by operator" && echo yes || echo no' "the held job to park"
+post /api/resume '{}' > /dev/null
+wait_for '[ -e "$OUT/h-a.m4v" ] && [ -e "$OUT/h-c.m4v" ] && echo yes || echo no' "the unheld files to encode"
+[ -e "$OUT/h-b.m4v" ] && { echo "FAIL: the held file encoded"; exit 1; }
+
+# A Sonarr-style upgrade of the held source must not release it
+# (ADR 0004: hold blocks re-arm; only Re-arm runs it).
+printf 'h-b-upgrade-much-longer-higher-quality-rip' > "$IN/h-b.mkv"
+sleep 4  # re-stabilize + a scan cycle: long enough to prove the hold held
+[ -e "$OUT/h-b.m4v" ] && { echo "FAIL: a source upgrade released the hold"; exit 1; }
+frame | grep -q "held by operator" || { echo "FAIL: hold vanished from the parked list after the upgrade"; exit 1; }
+post /api/rearm "{\"source_path\":\"$HOLD\"}" | grep -q '"status":"rearmed"' \
+  || { echo "FAIL: rearm after hold"; exit 1; }
+wait_for '[ -e "$OUT/h-b.m4v" ] && echo yes || echo no' "the released file to encode"
+
+echo "== order: FIFO base, manual reorder honored by the workers =="
+post /api/pause '{}' > /dev/null
+# Drop the files one at a time, waiting for each to enqueue, so the
+# queue's FIFO order is KNOWN: discovery order is map-random in the
+# poller, and the smoke must never assume it (the same lesson as the
+# journal-key one — pin deterministic things only).
+printf 'o-a' > "$IN/o-a.mkv"
+wait_for 'frame | grep -q "\"queued\":1" && echo yes || echo no' "o-a queued while paused"
+printf 'o-b' > "$IN/o-b.mkv"
+wait_for 'frame | grep -q "\"queued\":2" && echo yes || echo no' "o-b queued behind o-a"
+printf 'o-c' > "$IN/o-c.mkv"
+wait_for 'frame | grep -q "\"queued\":3" && echo yes || echo no' "o-c queued behind o-b"
+OC="$(frame | tr ',' '\n' | sed -n 's/.*"source_path":"\([^"]*o-c\.mkv\)".*/\1/p' | head -1)"
+[ -n "$OC" ] || { echo "FAIL: could not read o-c path from frame"; echo "  (SMOKE_KEEP=1 preserves $TMP)"; exit 1; }
+RESP="$(post /api/reorder "{\"source_path\":\"$OC\",\"direction\":\"up\"}")"
+echo "$RESP" | grep -q '"status":"moved"' \
+  || { echo "FAIL: first reorder up: $RESP"; echo "  (SMOKE_KEEP=1 preserves $TMP)"; exit 1; }
+RESP="$(post /api/reorder "{\"source_path\":\"$OC\",\"direction\":\"up\"}")"
+echo "$RESP" | grep -q '"status":"moved"' \
+  || { echo "FAIL: second reorder up: $RESP"; echo "  (SMOKE_KEEP=1 preserves $TMP)"; exit 1; }
+post /api/resume '{}' > /dev/null
+wait_for '[ -e "$OUT/o-a.m4v" ] && [ -e "$OUT/o-b.m4v" ] && [ -e "$OUT/o-c.m4v" ] && echo yes || echo no' "all three to encode"
+LINE_C=$(grep -n 'o-c\.mkv' "$HBLOG" | head -1 | cut -d: -f1)
+LINE_A=$(grep -n 'o-a\.mkv' "$HBLOG" | head -1 | cut -d: -f1)
+LINE_B=$(grep -n 'o-b\.mkv' "$HBLOG" | head -1 | cut -d: -f1)
+[ -n "$LINE_C" ] && [ -n "$LINE_A" ] && [ -n "$LINE_B" ] \
+  || { echo "FAIL: the fake's run log does not name its inputs"; exit 1; }
+[ "$LINE_C" -lt "$LINE_A" ] && [ "$LINE_A" -lt "$LINE_B" ] \
+  || { echo "FAIL: encode order was o-c@$LINE_C o-a@$LINE_A o-b@$LINE_B — the reorder was ignored"; exit 1; }
+
+echo "== run 3: a held job restores parked across a restart =="
+post /api/pause '{}' > /dev/null
+printf 'hold-r' > "$IN/hold-r.mkv"
+wait_for 'frame | grep -q "hold-r.mkv" && echo yes || echo no' "hold-r queued while paused"
+HR="$(frame | tr ',' '\n' | sed -n 's/.*"source_path":"\([^"]*hold-r\.mkv\)".*/\1/p' | head -1)"
+[ -n "$HR" ] || { echo "FAIL: could not read hold-r path from frame"; exit 1; }
+post /api/hold "{\"source_path\":\"$HR\"}" | grep -q '"status":"held"' \
+  || { echo "FAIL: hold before restart"; exit 1; }
+kill -TERM $WPID; wait $WPID 2>/dev/null || true
+run_watcher "$TMP/run3.log"
+wait_for 'frame | grep -q "held by operator" && frame | grep -q "hold-r.mkv" && echo yes || echo no' "the held job to restore as parked"
+[ -e "$OUT/hold-r.m4v" ] && { echo "FAIL: held job encoded across a restart"; exit 1; }
+COUNTR=$(invocations)
+sleep 3  # a scan cycle passes; the hold must keep holding
+[ "$(invocations)" = "$COUNTR" ] \
+  || { echo "FAIL: the held job started encoding after the restart"; exit 1; }
+post /api/rearm "{\"source_path\":\"$HR\"}" | grep -q '"status":"rearmed"' \
+  || { echo "FAIL: rearm the held job"; exit 1; }
+wait_for '[ -e "$OUT/hold-r.m4v" ] && echo yes || echo no' "the released job to encode"
 kill -TERM $WPID; wait $WPID 2>/dev/null || true
 
 J="$OUT/.history.jsonl"
 ENTRIES=$(wc -l < "$J" | tr -d ' ')
-[ "$ENTRIES" -eq 4 ] || { echo "FAIL: journal has $ENTRIES entries, want 4 (movie, other, mid, movie re-encode)"; exit 1; }
+[ "$ENTRIES" -eq 11 ] || { echo "FAIL: journal has $ENTRIES entries, want 11 (movie, other, mid, movie re-encode, h-a, h-b, h-c, o-a, o-b, o-c, hold-r)"; exit 1; }
 
-echo "SMOKE OK: encode=$COUNT1 after-cancel=$COUNT2 rearm-visible=$COUNT3 restart-skip=$COUNT4 reencode=$COUNT5 journal=$ENTRIES"
+echo "SMOKE OK: encode=$COUNT1 after-cancel=$COUNT2 rearm-visible=$COUNT3 restart-skip=$COUNT4 reencode=$COUNT5 hold-and-reorder=run2 held-restart=run3 journal=$ENTRIES"

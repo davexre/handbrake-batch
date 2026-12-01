@@ -72,6 +72,10 @@ _Avoid_: halt, suspend, stop
 Stopping an in-flight encode by command from the API or UI; the job becomes Parked with attempts preserved, re-armable by UI action or source change.
 _Avoid_: abort, kill
 
+**Hold**:
+An operator command that parks a queued job without spending an attempt — "do not encode this until I say." It outlasts restarts and blocks re-arm: a source change never releases it, only an explicit Re-arm does.
+_Avoid_: de-queue, skip, cancel (Cancel stops an in-flight encode and re-arms on its own)
+
 **Source-change cancel**:
 The automatic stopping of an in-flight encode when its source file changes (e.g. a Sonarr quality upgrade); the file is re-encoded once it re-stabilizes, with attempts reset.
 _Avoid_: upgrade cancel, interrupt
