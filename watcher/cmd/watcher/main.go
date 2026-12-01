@@ -15,6 +15,7 @@ import (
 	"handbrake-batch/watcher/internal/config"
 	"handbrake-batch/watcher/internal/discovery"
 	"handbrake-batch/watcher/internal/encode"
+	"handbrake-batch/watcher/internal/inflight"
 	"handbrake-batch/watcher/internal/journal"
 	"handbrake-batch/watcher/internal/poller"
 	"handbrake-batch/watcher/internal/queue"
@@ -32,17 +33,6 @@ var (
 // reveals which code the container is actually running (the image is only
 // refreshed on an explicit `docker compose build` / `up --build`).
 const buildVersion = "2026-12-01-durable-state"
-
-// encodeInFlight tracks an encode currently running in a worker so that a
-// source-file change (e.g. a Sonarr quality upgrade replacing the file while
-// it is being transcoded) can signal it to stop. progress is the latest live
-// percentage reported by HandBrakeCLI's stream.
-type encodeInFlight struct {
-	cancel          context.CancelFunc
-	outputPath      string // path where HandBrakeCLI is writing (under /output/.processing/)
-	finalOutputPath string // final destination under /output/ (after successful move)
-	progress        float64
-}
 
 func main() {
 	flag.Parse()
@@ -107,11 +97,11 @@ func main() {
 	// poller and the queue — neither knows about the other's state.
 	planner := discovery.New(cfg.InputDir, cfg.OutputDir, processingDir, cfg.MaxAttempts, jrnl, q)
 
-	// inFlight tracks encodes currently running so that a source-file change
-	// (e.g. a Sonarr quality upgrade replacing the file mid-encode) can
-	// signal the in-flight HandBrake process to stop before re-processing.
-	inFlight := make(map[string]*encodeInFlight)
-	var inFlightMu sync.Mutex
+	// inflight tracks encodes currently running so that a source-file
+	// change (e.g. a Sonarr quality upgrade replacing the file mid-encode)
+	// can signal the in-flight HandBrake process to stop — and, since ADR
+	// 0003, so the HTTP API can show live progress and cancel by command.
+	tracker := inflight.New()
 
 	// onChange fires when an enqueued file changes on disk. The change
 	// re-arms the job — fresh encode, fresh attempt budget, sidecar
@@ -121,18 +111,9 @@ func main() {
 	// it re-stabilizes.
 	onChange := func(path string) {
 		planner.OnChange(path)
-
-		inFlightMu.Lock()
-		inf, ok := inFlight[path]
-		if ok {
-			delete(inFlight, path)
+		if tracker.Stop(path) {
+			log.Printf("source file changed mid-encode, signalling stop: %s", path)
 		}
-		inFlightMu.Unlock()
-		if !ok {
-			return // not currently being encoded
-		}
-		log.Printf("source file changed mid-encode, signalling stop: %s", path)
-		inf.cancel()
 	}
 
 	var wg sync.WaitGroup
@@ -141,7 +122,7 @@ func main() {
 	// Start worker pool.
 	for i := 0; i < cfg.MaxJobs; i++ {
 		wg.Add(1)
-		go worker(i, q, enc, cfg, workerStop, &wg, inFlight, &inFlightMu, jrnl)
+		go worker(i, q, enc, cfg, workerStop, &wg, tracker, jrnl)
 	}
 
 	heartbeatPath := filepath.Join(cfg.OutputDir, ".heartbeat")
@@ -187,7 +168,7 @@ func main() {
 }
 
 // worker dequeues jobs and encodes them in a loop until stop is closed.
-func worker(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, stop <-chan struct{}, wg *sync.WaitGroup, inFlight map[string]*encodeInFlight, inFlightMu *sync.Mutex, jrnl *journal.Journal) {
+func worker(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, stop <-chan struct{}, wg *sync.WaitGroup, tracker *inflight.Tracker, jrnl *journal.Journal) {
 	defer wg.Done()
 	log.Printf("worker started: id=%d", id)
 
@@ -205,15 +186,16 @@ func worker(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 			continue
 		}
 
-		runJob(id, q, enc, cfg, stop, job, inFlight, inFlightMu, jrnl)
+		runJob(id, q, enc, cfg, stop, job, tracker, jrnl)
 	}
 }
 
 // writeSidecar persists a job's failure budget to its .failed sidecar
 // next to the FINAL output path — never the transient .processing copy,
-// which never survives a successful encode (docs/adr/0002). Callers run
-// it after MarkFailed, so job.Attempts already includes the failure
-// being recorded.
+// which never survives a successful encode (docs/adr/0002). After
+// MarkFailed, job.Attempts already includes the failure being recorded;
+// after MarkCancelled, it is the preserved budget of an operator Cancel
+// (GLOSSARY) — the restart restore path handles both the same way.
 func writeSidecar(job *queue.Job, finalOutputPath, lastError string) {
 	if err := state.Save(state.SidecarPath(finalOutputPath), &state.FailureRecord{
 		SourcePath: job.SourcePath,
@@ -229,7 +211,7 @@ func writeSidecar(job *queue.Job, finalOutputPath, lastError string) {
 // queue. It returns when the job is finished (one way or another), so
 // deferred cleanup runs per job rather than accumulating across the
 // worker's loop iterations.
-func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, stop <-chan struct{}, job *queue.Job, inFlight map[string]*encodeInFlight, inFlightMu *sync.Mutex, jrnl *journal.Journal) {
+func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, stop <-chan struct{}, job *queue.Job, tracker *inflight.Tracker, jrnl *journal.Journal) {
 	log.Printf("encoding: worker=%d file=%s", id, job.SourcePath)
 
 	// Final output path (under /output/<mirrored-path>), derived from the
@@ -265,40 +247,39 @@ func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 	jobCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Register this encode so a source-file change can signal it to stop.
-	inFlightMu.Lock()
-	inFlight[job.SourcePath] = &encodeInFlight{
-		cancel:          cancel,
-		outputPath:      job.OutputPath,
-		finalOutputPath: finalOutputPath,
-	}
-	inFlightMu.Unlock()
-	defer func() {
-		inFlightMu.Lock()
-		delete(inFlight, job.SourcePath)
-		inFlightMu.Unlock()
-	}()
+	// Register this encode so a source-file change can signal it to stop
+	// and the dashboard can show its live progress (ADR 0003). The entry
+	// disappears with the job, whatever the outcome.
+	tracker.Start(inflight.Entry{
+		SourcePath:      job.SourcePath,
+		OutputPath:      job.OutputPath,
+		FinalOutputPath: finalOutputPath,
+	}, cancel)
+	defer tracker.Finish(job.SourcePath)
 
 	result, err := enc.Encode(jobCtx, job.SourcePath, job.OutputPath, func(pct float64) {
-		// Record live progress on the in-flight entry so a future
-		// dashboard can show it; the entry disappears with the job.
-		inFlightMu.Lock()
-		if inf, ok := inFlight[job.SourcePath]; ok {
-			inf.progress = pct
-		}
-		inFlightMu.Unlock()
+		tracker.SetProgress(job.SourcePath, pct)
 	})
 
-	// If the context was cancelled the source file changed mid-encode
-	// (e.g. a Sonarr quality upgrade). HandBrakeCLI was signalled to
-	// stop. Remove any partial output from the processing directory
-	// and drop the job from the queue; the poller re-enqueues the file
-	// once it re-stabilizes (fresh job, attempts reset).
+	// The encode was signalled to stop mid-run. Which stop decides the
+	// outcome (GLOSSARY): an operator Cancel parks the job with its
+	// attempt budget preserved — durable via sidecar, re-armable by
+	// command or source change — while a source-file change (e.g. a
+	// Sonarr quality upgrade) is not a failure at all: drop the job and
+	// let the poller re-enqueue fresh once the file re-stabilizes.
 	if jobCtx.Err() != nil {
 		if job.OutputPath != "" {
 			if err := os.Remove(job.OutputPath); err != nil && !os.IsNotExist(err) {
 				log.Printf("warning: failed to remove partial processing file: %v", err)
 			}
+		}
+		if tracker.OperatorCancelled(job.SourcePath) {
+			const reason = "cancelled by operator"
+			q.MarkCancelled(job.SourcePath, reason)
+			writeSidecar(job, finalOutputPath, reason)
+			log.Printf("encode cancelled by operator; job parked with attempts preserved: worker=%d file=%s attempts=%d",
+				id, job.SourcePath, job.Attempts)
+			return
 		}
 		q.MarkDone(job.SourcePath)
 		log.Printf("encode cancelled due to source file change; will re-process once stable: worker=%d file=%s", id, job.SourcePath)
