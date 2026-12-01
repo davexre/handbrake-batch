@@ -25,6 +25,12 @@ type Job struct {
 	Attempts     int
 	LastError    string
 	CreatedAt    int64 // unix nanoseconds
+	// EnqueueSeq orders the pending jobs (ADR 0004): stamped when a job
+	// enters the ready set as a fresh cycle — new, re-armed, restored —
+	// and preserved across plain rediscovery, which is the same cycle.
+	// Dequeue takes the lowest seq: FIFO by age. Manual moves swap seqs
+	// with an adjacent pending job; nothing else reorders.
+	EnqueueSeq int64
 }
 
 // Queue is a thread-safe set of ready jobs. It dedupes by source path and
@@ -32,11 +38,11 @@ type Job struct {
 // Paused is deliberately in-memory only: a fresh Queue (i.e. a restart)
 // is never paused (GLOSSARY: Pause is not remembered across restarts).
 type Queue struct {
-	mu     sync.Mutex
-	ready  map[string]*Job // keyed by source path
-	parked map[string]*Job // keyed by source path
-	paused bool
-	nextID int64
+	mu      sync.Mutex
+	ready   map[string]*Job // keyed by source path
+	parked  map[string]*Job // keyed by source path
+	paused  bool
+	nextSeq int64
 }
 
 func NewQueue() *Queue {
@@ -51,7 +57,8 @@ func NewQueue() *Queue {
 // reset is true (used for re-arm). A reset also claims the entry for a fresh
 // cycle: if the entry is mid-encode (the source-change cancel case), it
 // flips back to pending immediately — the dying worker's teardown must not
-// consume the fresh cycle when it catches up.
+// consume the fresh cycle when it catches up — and every fresh cycle is
+// stamped to the back of the queue (ADR 0004: fresh cycles append).
 func (q *Queue) Enqueue(sourcePath, outputPath, relativePath string, reset bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -63,6 +70,7 @@ func (q *Queue) Enqueue(sourcePath, outputPath, relativePath string, reset bool)
 			existing.Attempts = 0
 			existing.LastError = ""
 			existing.Status = StatusPending
+			q.stampLocked(existing) // a fresh cycle appends (ADR 0004)
 		}
 		return
 	}
@@ -75,6 +83,7 @@ func (q *Queue) Enqueue(sourcePath, outputPath, relativePath string, reset bool)
 			existing.Status = StatusPending
 			q.ready[sourcePath] = existing
 			delete(q.parked, sourcePath)
+			q.stampLocked(existing) // a fresh cycle appends (ADR 0004)
 		}
 		return
 	}
@@ -87,10 +96,19 @@ func (q *Queue) Enqueue(sourcePath, outputPath, relativePath string, reset bool)
 		Attempts:     0,
 		CreatedAt:    nowNano(),
 	}
+	q.stampLocked(job)
 	q.ready[sourcePath] = job
 }
 
-// Dequeue returns the next pending job, or nil if none are ready. The job is
+// stampLocked assigns the next sequence number. Callers hold q.mu.
+func (q *Queue) stampLocked(job *Job) {
+	q.nextSeq++
+	job.EnqueueSeq = q.nextSeq
+}
+
+// Dequeue returns the next pending job — the one with the lowest
+// EnqueueSeq: FIFO by age (ADR 0004), the deterministic base order that
+// manual reordering edits. Returns nil if none are ready. The job is
 // marked as running before being returned. While paused, Dequeue always
 // returns nil: workers finish their in-flight encodes, then start nothing
 // new until Resume (GLOSSARY: Pause).
@@ -101,13 +119,20 @@ func (q *Queue) Dequeue() *Job {
 	if q.paused {
 		return nil
 	}
+	var best *Job
 	for _, job := range q.ready {
-		if job.Status == StatusPending {
-			job.Status = StatusRunning
-			return job
+		if job.Status != StatusPending {
+			continue
+		}
+		if best == nil || job.EnqueueSeq < best.EnqueueSeq {
+			best = job
 		}
 	}
-	return nil
+	if best == nil {
+		return nil
+	}
+	best.Status = StatusRunning
+	return best
 }
 
 // MarkDone removes this job — a RUNNING entry — from the ready set
@@ -177,7 +202,35 @@ func (q *Queue) RestoreFailed(sourcePath, outputPath, relativePath string, attem
 		return
 	}
 	job.Status = StatusPending
+	q.stampLocked(job)
 	q.ready[sourcePath] = job
+}
+
+// RestoreHeld seeds a held job at discovery time (ADR 0004): parked
+// regardless of its attempt budget — the stated exception to
+// RestoreFailed's unspent-budget rule, because a hold is deliberate
+// exclusion, not a failure budget. Jobs already known to the queue are
+// left untouched, like every restore.
+func (q *Queue) RestoreHeld(sourcePath, outputPath, relativePath string, attempts int, lastError string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if _, ok := q.ready[sourcePath]; ok {
+		return
+	}
+	if _, ok := q.parked[sourcePath]; ok {
+		return
+	}
+	job := &Job{
+		SourcePath:   sourcePath,
+		OutputPath:   outputPath,
+		RelativePath: relativePath,
+		Attempts:     attempts,
+		LastError:    lastError,
+		Status:       StatusParked,
+		CreatedAt:    nowNano(),
+	}
+	q.parked[sourcePath] = job
 }
 
 // Rearm moves a parked job back to the ready set with a fresh attempt count.
@@ -192,9 +245,77 @@ func (q *Queue) Rearm(sourcePath string) bool {
 	job.Attempts = 0
 	job.LastError = ""
 	job.Status = StatusPending
+	q.stampLocked(job) // a fresh cycle appends (ADR 0004)
 	q.ready[sourcePath] = job
 	delete(q.parked, sourcePath)
 	return true
+}
+
+// MoveUp swaps a pending job with the queued job before it (ADR 0004:
+// manual ordering over the FIFO base). Reports false when the source is
+// not a pending job or already encodes first.
+func (q *Queue) MoveUp(sourcePath string) bool {
+	return q.moveLocked(sourcePath, true)
+}
+
+// MoveDown swaps a pending job with the queued job after it. Reports
+// false when the source is not a pending job or already encodes last.
+func (q *Queue) MoveDown(sourcePath string) bool {
+	return q.moveLocked(sourcePath, false)
+}
+
+// moveLocked implements MoveUp/MoveDown by swapping EnqueueSeq values
+// with the adjacent pending job. Swapping keeps sequences distinct, so
+// FIFO order stays total. Callers want q.mu held for the whole find-and-
+// swap, or a worker could dequeue mid-move.
+func (q *Queue) moveLocked(sourcePath string, up bool) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	job, ok := q.ready[sourcePath]
+	if !ok || job.Status != StatusPending {
+		return false
+	}
+	var other *Job
+	for _, cand := range q.ready {
+		if cand.Status != StatusPending || cand == job {
+			continue
+		}
+		if up && cand.EnqueueSeq < job.EnqueueSeq &&
+			(other == nil || cand.EnqueueSeq > other.EnqueueSeq) {
+			other = cand
+		}
+		if !up && cand.EnqueueSeq > job.EnqueueSeq &&
+			(other == nil || cand.EnqueueSeq < other.EnqueueSeq) {
+			other = cand
+		}
+	}
+	if other == nil {
+		return false
+	}
+	job.EnqueueSeq, other.EnqueueSeq = other.EnqueueSeq, job.EnqueueSeq
+	return true
+}
+
+// MarkHeld parks a PENDING job without spending an attempt — the
+// operator Hold of ADR 0004: "do not encode this until I say." Unlike
+// MarkCancelled it refuses a running job (an in-flight encode is
+// Cancel's to stop) so a hold can never race a worker that already owns
+// the job. Returns the parked copy, or ok=false when the source was not
+// pending.
+func (q *Queue) MarkHeld(sourcePath, reason string) (Job, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	job, ok := q.ready[sourcePath]
+	if !ok || job.Status != StatusPending {
+		return Job{}, false
+	}
+	job.LastError = reason
+	job.Status = StatusParked
+	q.parked[sourcePath] = job
+	delete(q.ready, sourcePath)
+	return *job, true
 }
 
 // IsParked returns true if a job is parked (no more retries until re-armed).
