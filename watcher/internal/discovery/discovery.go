@@ -68,6 +68,18 @@ func New(inputDir, outputDir, processingDir string, maxAttempts int, jrnl *journ
 	}
 }
 
+// RelativePath maps a source path back to its input-relative form
+// ("Show/movie.mkv"). Shared by the planner and the HTTP API (ADR 0003);
+// an un-derivable path is returned as-is, mirroring the planner's
+// historical fallback.
+func RelativePath(inputDir, sourcePath string) string {
+	rel, err := filepath.Rel(inputDir, sourcePath)
+	if err != nil {
+		return sourcePath
+	}
+	return rel
+}
+
 // OutputName maps an input-relative path to its mirrored output name by
 // replacing the extension with .m4v ("Show/movie.mkv" →
 // "Show/movie.m4v"). Shared with the watcher so the staging path, final
@@ -123,10 +135,7 @@ func (p *Planner) SkipCount() int64 {
 // OnStable applies the durable-state decision tree to one stable file
 // and enqueues, restores, re-arms, or skips it accordingly.
 func (p *Planner) OnStable(sourcePath string) {
-	rel, relErr := filepath.Rel(p.inputDir, sourcePath)
-	if relErr != nil {
-		rel = sourcePath
-	}
+	rel := RelativePath(p.inputDir, sourcePath)
 	final := FinalOutputPath(p.outputDir, rel)
 	processing := ProcessingOutputPath(p.processingDir, rel)
 
