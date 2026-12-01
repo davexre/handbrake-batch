@@ -381,3 +381,104 @@ func TestPendingRearmsShowsTheConsoleOnlyPromise(t *testing.T) {
 		t.Fatalf("a fresh planner lists re-arms: %v", f3.p.PendingRearms())
 	}
 }
+
+// holdFixture stamps a held sidecar for the fixture's source.
+func (f *fixture) holdFixture(t *testing.T) {
+	t.Helper()
+	if err := state.Save(f.sidecar, &state.FailureRecord{
+		SourcePath: f.source,
+		Attempts:   0,
+		LastError:  "held by operator",
+		Held:       true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHeldRestoresParkedRegardlessOfBudget(t *testing.T) {
+	// ADR 0004's amendment to the restore rule: an unspent held budget
+	// does NOT resume after a restart, unlike every other failure state.
+	f := newFixture(t)
+	f.holdFixture(t)
+
+	f.p.OnStable(f.source)
+
+	if !f.p.queue.IsParked(f.source) {
+		t.Fatal("held job restored as anything but parked")
+	}
+	if job := f.p.queue.Dequeue(); job != nil {
+		t.Fatalf("restored held job dequeued: %+v", job)
+	}
+	_, parked := f.p.queue.Snapshot()
+	if len(parked) != 1 || parked[0].LastError != "held by operator" {
+		t.Fatalf("parked snapshot = %+v, want the held reason carried across the restart", parked)
+	}
+	// The hold is not a skip, and the sidecar survives for the next
+	// report (and the next restart).
+	if got := f.p.SkipCount(); got != 0 {
+		t.Errorf("SkipCount = %d, want 0 — a held restore is not a skip", got)
+	}
+}
+
+func TestHoldBlocksRearm(t *testing.T) {
+	t.Run("a change report does not release a hold", func(t *testing.T) {
+		f := newFixture(t)
+		f.holdFixture(t)
+		f.p.OnChange(f.source) // e.g. a Sonarr upgrade lands
+		f.p.OnStable(f.source)
+
+		if !f.p.queue.IsParked(f.source) {
+			t.Fatal("a source change released a hold; only Re-arm may")
+		}
+		if _, err := os.Stat(f.sidecar); err != nil {
+			t.Fatalf("re-arm cleared the held sidecar: %v", err)
+		}
+		if job := f.p.queue.Dequeue(); job != nil {
+			t.Fatalf("held job enqueued by a re-arm mark: %+v", job)
+		}
+	})
+
+	t.Run("a fingerprint mismatch does not release a hold", func(t *testing.T) {
+		// The upgrade landed while the watcher was down: no change
+		// report ever fired, and the journal's recorded fingerprint no
+		// longer matches. The skip oracle would classify it as a
+		// re-arm — the hold still wins.
+		f := newFixture(t)
+		f.enqueueCurrentCompletion(t)
+		if err := os.WriteFile(f.final, []byte("old output"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f.holdFixture(t)
+		f.writeSource(t, "upgraded-rip-newer-and-longer", newMTime)
+
+		f.p.OnStable(f.source)
+
+		if !f.p.queue.IsParked(f.source) {
+			t.Fatal("a fingerprint mismatch released a hold")
+		}
+		if _, err := os.Stat(f.sidecar); err != nil {
+			t.Fatalf("mismatch re-arm cleared the held sidecar: %v", err)
+		}
+	})
+
+	t.Run("an unchanged completed source stays held too", func(t *testing.T) {
+		// A held job whose output already exists and journals cleanly
+		// must not be swallowed by the skip oracle either: it restores
+		// as parked, visibly, awaiting its Re-arm.
+		f := newFixture(t)
+		f.enqueueCurrentCompletion(t)
+		if err := os.WriteFile(f.final, []byte("out"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f.holdFixture(t)
+
+		f.p.OnStable(f.source)
+
+		if !f.p.queue.IsParked(f.source) {
+			t.Fatal("the skip oracle swallowed a held job; it must restore as parked and visible")
+		}
+		if got := f.p.SkipCount(); got != 0 {
+			t.Errorf("SkipCount = %d, want 0", got)
+		}
+	})
+}
