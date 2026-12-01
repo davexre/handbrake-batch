@@ -10,6 +10,7 @@ before planning anything — it is the status source of truth.
 | 1 | Absorb hbbatch into the Go watcher — behavior-preserving port, verified against a bash oracle | [ADR 0001](adr/0001-absorb-hbbatch-into-watcher.md) | #6 | Merged 2026-12-01 |
 | 2 | Durable state — `.failed` sidecars + JSONL completion journal (skip oracle, inferred-completion bootstrap, re-arm fix) | [ADR 0002](adr/0002-sidecars-and-journal-state-model.md) | #7, #8 | Merged 2026-12-01 |
 | 3 | Web UI / HTTP API — queue dashboard + basic metrics | [ADR 0003](adr/0003-dashboard-and-http-api.md) | #14 | Merged 2026-12-01 |
+| 4 | Queue control — Hold a queued job + manual ordering over a FIFO base (issues #9, #10) | [ADR 0004](adr/0004-queue-control.md) | — | Decisions recorded; implementation not started |
 
 Unsequenced future-work ideas live in GitHub Issues, labeled
 [`parking-lot`](https://github.com/davexre/handbrake-batch/issues?q=is%3Aissue+is%3Aopen+label%3Aparking-lot)
@@ -27,3 +28,16 @@ read surface on the owning packages, and an embedded static page. Already
 decided going in: the dashboard's commands are Pause (not remembered
 across restarts), Cancel, and Re-encode (GLOSSARY), and it reads state
 that is durable by design — ADR 0002 was its prerequisite.
+
+## Workstream 4: decisions
+
+The open questions from the sequenced issues (#9, #10) were answered by
+the operator on 2026-12-01 and are recorded in
+[ADR 0004](adr/0004-queue-control.md): Hold outlasts restarts and blocks
+re-arm — the sidecar gains a `held` flag and ADR 0002's restore rule
+gains a held branch (held restores as parked regardless of budget); held
+jobs show in the parked list with "held by operator" and release via the
+existing Re-arm; the queue becomes FIFO by age (Dequeue is map-random
+today); manual ordering ships as up/down buttons over a reorder command;
+order is session-scoped; fresh cycles append at the end. Design notes
+live in the closed issues #9 and #10.
