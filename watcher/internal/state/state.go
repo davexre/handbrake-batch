@@ -7,9 +7,15 @@ import (
 	"time"
 )
 
-// FailureRecord is the contents of a .failed sidecar file next to an
-// output path.
+// FailureRecord is the contents of a .failed sidecar file. The sidecar
+// lives next to the *final* output path (not the transient .processing
+// copy — docs/adr/0002), so it survives the atomic publish and is the
+// durable record of a job's failure budget across restarts. SourcePath
+// makes the record self-describing; the restoring side rediscovers the
+// source via the poller, but humans and the future dashboard read it
+// here.
 type FailureRecord struct {
+	SourcePath string `json:"source_path"`
 	Attempts   int    `json:"attempts"`
 	LastError  string `json:"last_error"`
 	LastFailed string `json:"last_failed"` // RFC3339

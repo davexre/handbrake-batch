@@ -8,13 +8,14 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"handbrake-batch/watcher/internal/config"
+	"handbrake-batch/watcher/internal/discovery"
 	"handbrake-batch/watcher/internal/encode"
+	"handbrake-batch/watcher/internal/journal"
 	"handbrake-batch/watcher/internal/poller"
 	"handbrake-batch/watcher/internal/queue"
 	"handbrake-batch/watcher/internal/state"
@@ -30,7 +31,7 @@ var (
 // changes: the startup log line shows it, so `docker compose logs` always
 // reveals which code the container is actually running (the image is only
 // refreshed on an explicit `docker compose build` / `up --build`).
-const buildVersion = "2026-11-30-absorb-hbbatch"
+const buildVersion = "2026-12-01-durable-state"
 
 // encodeInFlight tracks an encode currently running in a worker so that a
 // source-file change (e.g. a Sonarr quality upgrade replacing the file while
@@ -76,17 +77,51 @@ func main() {
 		cfg.HandBrake, cfg.FFProbe, cfg.PresetFile, cfg.PresetName, cfg.DryRun,
 	)
 
+	// The completion journal is the skip oracle's store (ADR 0002): an
+	// append-only JSONL at <output>/.history.jsonl recording each source's
+	// size+mtime at encode time. A watcher that cannot read it would
+	// silently re-encode the whole library on every restart — the exact
+	// drift this workstream exists to kill — so fail loudly instead.
+	jrnl, err := journal.Open(filepath.Join(cfg.OutputDir, ".history.jsonl"), cfg.HistoryMaxEntries)
+	if err != nil {
+		log.Fatalf("failed to open completion journal: %v", err)
+	}
+
+	// Paths used during encoding.
+	// HandBrakeCLI writes to /output/.processing/<mirrored-path> so that the
+	// final /output/<mirrored-path> is only populated after a successful
+	// encode.
+	processingDir := filepath.Join(cfg.OutputDir, ".processing")
+
+	// Ensure the processing directory exists (create it if absent).
+	// Use 0o775 to ensure group write permission, per the umask 002 contract
+	// inherited from the original hbbatch script.
+	if err := os.MkdirAll(processingDir, 0o775); err != nil {
+		log.Printf("warning: failed to create processing dir %s: %v", processingDir, err)
+	}
+
+	// The planner owns the durable-state decision tree for each stable
+	// file (ADR 0002): skip via the journal oracle, inferred completion
+	// for pre-journal outputs, sidecar restore with the attempt budget,
+	// or re-arm on source change. It is the single seam between the
+	// poller and the queue — neither knows about the other's state.
+	planner := discovery.New(cfg.InputDir, cfg.OutputDir, processingDir, cfg.MaxAttempts, jrnl, q)
+
 	// inFlight tracks encodes currently running so that a source-file change
 	// (e.g. a Sonarr quality upgrade replacing the file mid-encode) can
 	// signal the in-flight HandBrake process to stop before re-processing.
 	inFlight := make(map[string]*encodeInFlight)
 	var inFlightMu sync.Mutex
 
-	// onChange fires when an enqueued file changes on disk. If that file is
-	// currently being encoded, signal the encode to stop; the worker then
-	// cleans up partial output and the poller re-enqueues the file once it
-	// re-stabilizes (fresh job, attempts reset).
+	// onChange fires when an enqueued file changes on disk. The change
+	// re-arms the job — fresh encode, fresh attempt budget, sidecar
+	// cleared — once the file re-stabilizes. If the file is currently
+	// being encoded, also signal the encode to stop; the worker then
+	// cleans up partial output and the poller re-enqueues the file once
+	// it re-stabilizes.
 	onChange := func(path string) {
+		planner.OnChange(path)
+
 		inFlightMu.Lock()
 		inf, ok := inFlight[path]
 		if ok {
@@ -106,21 +141,9 @@ func main() {
 	// Start worker pool.
 	for i := 0; i < cfg.MaxJobs; i++ {
 		wg.Add(1)
-		go worker(i, q, enc, cfg, workerStop, &wg, inFlight, &inFlightMu)
+		go worker(i, q, enc, cfg, workerStop, &wg, inFlight, &inFlightMu, jrnl)
 	}
 
-	// Paths used during encoding.
-	// HandBrakeCLI writes to /output/.processing/<mirrored-path> so that the
-	// final /output/<mirrored-path> is only populated after a successful
-	// encode.
-	processingDir := filepath.Join(cfg.OutputDir, ".processing")
-
-	// Ensure the processing directory exists (create it if absent).
-	// Use 0o775 to ensure group write permission, per the umask 002 contract
-	// inherited from the original hbbatch script.
-	if err := os.MkdirAll(processingDir, 0o775); err != nil {
-		log.Printf("warning: failed to create processing dir %s: %v", processingDir, err)
-	}
 	heartbeatPath := filepath.Join(cfg.OutputDir, ".heartbeat")
 	// The heartbeat is refreshed by the poller's polling loop each iteration
 	// (see poller.Run), so its freshness proves the discovery pipeline is
@@ -131,22 +154,13 @@ func main() {
 		}
 	}
 
-	// Run the poller. It calls onCandidate for each stable file, which
-	// enqueues a job into the shared queue for the worker pool.
+	// Run the poller. It reports each stable file to the planner, which
+	// owns the durable-state decision (skip, restore, re-arm, or enqueue
+	// into the shared queue for the worker pool).
 	p := poller.New(cfg.InputDir, cfg.StabilitySec, onChange, touchHeartbeat)
 	pollerDone := make(chan error, 1)
 	go func() {
-		pollerDone <- p.Run(ctx, func(path string) {
-			rel, err := filepath.Rel(cfg.InputDir, path)
-			if err != nil {
-				rel = path
-			}
-			// Output lands under /output/.processing/... during encoding,
-			// then gets atomically moved to its final /output/<path> location
-			// after a successful encode.
-			processingPath := filepath.Join(processingDir, strings.TrimSuffix(rel, filepath.Ext(rel))+".m4v")
-			q.Enqueue(path, processingPath, rel, false)
-		}, cfg.PollInterval)
+		pollerDone <- p.Run(ctx, planner.OnStable, cfg.PollInterval)
 	}()
 
 	// Wait for shutdown signal.
@@ -173,7 +187,7 @@ func main() {
 }
 
 // worker dequeues jobs and encodes them in a loop until stop is closed.
-func worker(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, stop <-chan struct{}, wg *sync.WaitGroup, inFlight map[string]*encodeInFlight, inFlightMu *sync.Mutex) {
+func worker(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, stop <-chan struct{}, wg *sync.WaitGroup, inFlight map[string]*encodeInFlight, inFlightMu *sync.Mutex, jrnl *journal.Journal) {
 	defer wg.Done()
 	log.Printf("worker started: id=%d", id)
 
@@ -191,7 +205,23 @@ func worker(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 			continue
 		}
 
-		runJob(id, q, enc, cfg, stop, job, inFlight, inFlightMu)
+		runJob(id, q, enc, cfg, stop, job, inFlight, inFlightMu, jrnl)
+	}
+}
+
+// writeSidecar persists a job's failure budget to its .failed sidecar
+// next to the FINAL output path — never the transient .processing copy,
+// which never survives a successful encode (docs/adr/0002). Callers run
+// it after MarkFailed, so job.Attempts already includes the failure
+// being recorded.
+func writeSidecar(job *queue.Job, finalOutputPath, lastError string) {
+	if err := state.Save(state.SidecarPath(finalOutputPath), &state.FailureRecord{
+		SourcePath: job.SourcePath,
+		Attempts:   job.Attempts,
+		LastError:  lastError,
+		LastFailed: state.Now().Format(time.RFC3339),
+	}); err != nil {
+		log.Printf("warning: writing failure sidecar failed: file=%s err=%v", job.SourcePath, err)
 	}
 }
 
@@ -199,13 +229,24 @@ func worker(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 // queue. It returns when the job is finished (one way or another), so
 // deferred cleanup runs per job rather than accumulating across the
 // worker's loop iterations.
-func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, stop <-chan struct{}, job *queue.Job, inFlight map[string]*encodeInFlight, inFlightMu *sync.Mutex) {
+func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, stop <-chan struct{}, job *queue.Job, inFlight map[string]*encodeInFlight, inFlightMu *sync.Mutex, jrnl *journal.Journal) {
 	log.Printf("encoding: worker=%d file=%s", id, job.SourcePath)
 
 	// Final output path (under /output/<mirrored-path>), derived from the
 	// job's relative path. The encoding writes to /output/.processing/...
 	// first, then gets moved here on success.
-	finalOutputPath := filepath.Join(cfg.OutputDir, strings.TrimSuffix(job.RelativePath, filepath.Ext(job.RelativePath))+".m4v")
+	finalOutputPath := filepath.Join(cfg.OutputDir, discovery.OutputName(job.RelativePath))
+
+	// The completion journal records the source as it stood at encode
+	// start (ADR 0002: size+mtime at encode time); the skip oracle
+	// compares every future discovery of this file against it.
+	var srcSize int64
+	var srcModTime time.Time
+	if srcInfo, statErr := os.Stat(job.SourcePath); statErr == nil {
+		srcSize, srcModTime = srcInfo.Size(), srcInfo.ModTime()
+	} else {
+		log.Printf("warning: could not fingerprint source at encode start: file=%s err=%v", job.SourcePath, statErr)
+	}
 
 	// Remove any partial file left in .processing by a previous killed
 	// run (e.g. container restart mid-encode) so HandBrakeCLI never
@@ -267,13 +308,20 @@ func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 	if err != nil {
 		log.Printf("encode invocation error: worker=%d file=%s err=%v", id, job.SourcePath, err)
 		q.MarkFailed(job.SourcePath, err.Error(), cfg.MaxAttempts)
+		writeSidecar(job, finalOutputPath, err.Error())
 		return
 	}
 
 	switch {
 	case result.Success:
 		q.MarkDone(job.SourcePath)
-		state.Remove(state.SidecarPath(job.OutputPath))
+		// Clear the failure record next to the FINAL output path. This
+		// used to point at the .processing staging copy, where no
+		// sidecar was ever written — a silent no-op, and exactly the
+		// staging-path drift ADR 0001 documented.
+		if err := state.Remove(state.SidecarPath(finalOutputPath)); err != nil {
+			log.Printf("warning: removing failure sidecar failed: file=%s err=%v", job.SourcePath, err)
+		}
 		// Move the encoded file from /output/.processing/... to its final
 		// location at /output/... so consumers always see fully-encoded files.
 		// Ensure the destination directory exists.
@@ -285,6 +333,20 @@ func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 			log.Printf("failed to move encoded file from processing to final location: %v", err)
 		} else {
 			log.Printf("moved encoded file to final location: %s -> %s", job.OutputPath, finalOutputPath)
+		}
+		// Journal the completion as witnessed, with the fingerprint
+		// captured at encode start: an unchanged source skips on every
+		// future discovery; a changed one (Sonarr upgrade) re-encodes.
+		// This also upgrades any earlier inferred completion of the
+		// same output to a witnessed one.
+		if err := jrnl.Append(journal.Record{
+			SourcePath:    job.SourcePath,
+			OutputPath:    finalOutputPath,
+			SourceSize:    srcSize,
+			SourceModTime: srcModTime,
+			Witnessed:     true,
+		}); err != nil {
+			log.Printf("warning: journaling completion failed: file=%s err=%v", job.SourcePath, err)
 		}
 		log.Printf("encode complete: worker=%d file=%s output=%s", id, job.SourcePath, job.OutputPath)
 
@@ -299,6 +361,11 @@ func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 
 	default:
 		q.MarkFailed(job.SourcePath, result.Stderr, cfg.MaxAttempts)
+		// Persist the failure budget next to the final output so a
+		// restart restores attempts and parked status (ADR 0002). A
+		// source-change cancel must NOT reach this branch — cancellations
+		// are re-processed fresh, never counted as failures.
+		writeSidecar(job, finalOutputPath, result.FormatError(job.SourcePath))
 		// Remove the partial processing file so the job can be retried
 		// without the old file interfering.
 		if err := os.Remove(job.OutputPath); err != nil && !os.IsNotExist(err) {

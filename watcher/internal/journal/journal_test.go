@@ -1,0 +1,270 @@
+package journal
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+)
+
+// openTest opens a journal over a fresh temp dir with a small cap.
+func openTest(t *testing.T, maxEntries int) *Journal {
+	t.Helper()
+	j, err := Open(filepath.Join(t.TempDir(), ".history.jsonl"), maxEntries)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	return j
+}
+
+// rec builds a distinct record for output path "out-<n>.m4v".
+func rec(n int, size int64) Record {
+	return Record{
+		SourcePath:    "/input/movie" + strconv.Itoa(n) + ".mkv",
+		OutputPath:    "/output/movie" + strconv.Itoa(n) + ".m4v",
+		SourceSize:    size,
+		SourceModTime: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
+		Witnessed:     true,
+	}
+}
+
+func TestAppendRoundTripsThroughReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".history.jsonl")
+	j, err := Open(path, 100)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	want := rec(1, 42)
+	want.CompletedAt = time.Date(2026, 12, 1, 11, 30, 0, 0, time.UTC)
+	if err := j.Append(want); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+
+	// A fresh instance must see the record exactly as written.
+	j2, err := Open(path, 100)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	got, ok := j2.Get("/output/movie1.m4v")
+	if !ok {
+		t.Fatal("record missing after reopen")
+	}
+	if got.SourcePath != want.SourcePath || got.SourceSize != want.SourceSize {
+		t.Errorf("roundtrip mismatch: got %+v want %+v", got, want)
+	}
+	if !got.SourceModTime.Equal(want.SourceModTime) || !got.CompletedAt.Equal(want.CompletedAt) {
+		t.Errorf("timestamp precision lost: got mtime=%v completed=%v", got.SourceModTime, got.CompletedAt)
+	}
+	if !got.Witnessed {
+		t.Errorf("Witnessed lost in roundtrip: %+v", got)
+	}
+
+	// Matches must hold for the recorded fingerprint and fail for any
+	// change to path, size, or mtime.
+	if !got.Matches(want.SourcePath, want.SourceSize, want.SourceModTime) {
+		t.Error("Matches rejected its own recorded fingerprint")
+	}
+	if got.Matches(want.SourcePath, want.SourceSize+1, want.SourceModTime) {
+		t.Error("Matches accepted a changed size")
+	}
+	if got.Matches("/input/other.mkv", want.SourceSize, want.SourceModTime) {
+		t.Error("Matches accepted a different source path")
+	}
+	changed := want.SourceModTime.Add(time.Second)
+	if got.Matches(want.SourcePath, want.SourceSize, changed) {
+		t.Error("Matches accepted a changed mtime")
+	}
+}
+
+func TestAppendStampsCompletedAt(t *testing.T) {
+	j := openTest(t, 100)
+	before := time.Now()
+	if err := j.Append(rec(2, 1)); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	got, _ := j.Get("/output/movie2.m4v")
+	if got.CompletedAt.Before(before) {
+		t.Errorf("CompletedAt = %v, want auto-stamped at/after %v", got.CompletedAt, before)
+	}
+}
+
+func TestNewestRecordPerOutputWins(t *testing.T) {
+	j := openTest(t, 100)
+
+	first := rec(3, 100)
+	second := rec(3, 200) // same output, re-encoded source
+	if err := j.Append(first); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	if err := j.Append(second); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+
+	got, ok := j.Get("/output/movie3.m4v")
+	if !ok || got.SourceSize != 200 {
+		t.Fatalf("Get returned %+v, ok=%v; want the newest (size 200) record", got, ok)
+	}
+	if j.Len() != 2 {
+		t.Errorf("Len = %d, want both records retained (index is last-wins, not replace)", j.Len())
+	}
+}
+
+func TestPruneDropsOldestBeyondCap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".history.jsonl")
+	j, err := Open(path, 5)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	for i := 1; i <= 8; i++ {
+		if err := j.Append(rec(i, int64(i))); err != nil {
+			t.Fatalf("Append %d: %v", i, err)
+		}
+	}
+
+	if j.Len() != 5 {
+		t.Fatalf("Len = %d after prune, want 5", j.Len())
+	}
+	if _, ok := j.Get("/output/movie1.m4v"); ok {
+		t.Error("oldest record survived the prune")
+	}
+	if _, ok := j.Get("/output/movie3.m4v"); ok {
+		t.Error("record 3 (beyond cap) survived the prune")
+	}
+	if _, ok := j.Get("/output/movie8.m4v"); !ok {
+		t.Error("newest record dropped by the prune")
+	}
+
+	// The pruned file on disk must match the retained set exactly.
+	j2, err := Open(path, 5)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	if j2.Len() != 5 {
+		t.Errorf("reopen Len = %d, want 5", j2.Len())
+	}
+	if _, ok := j2.Get("/output/movie8.m4v"); !ok {
+		t.Error("prune was not durable across reopen")
+	}
+
+	// Appending after a prune continues without resurrecting dropped
+	// records (the slice copy must not alias stale slots).
+	if err := j.Append(rec(9, 9)); err != nil {
+		t.Fatalf("Append after prune: %v", err)
+	}
+	if j.Len() != 5 {
+		t.Errorf("Len = %d after post-prune append, want 5", j.Len())
+	}
+	if _, ok := j.Get("/output/movie4.m4v"); ok {
+		t.Error("append after prune resurrected a dropped record")
+	}
+}
+
+func TestOpenPrunesOverCapFileImmediately(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".history.jsonl")
+	var lines []byte
+	for i := 1; i <= 7; i++ {
+		line, _ := json.Marshal(rec(i, int64(i)))
+		lines = append(lines, line...)
+		lines = append(lines, '\n')
+	}
+	if err := os.WriteFile(path, lines, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	j, err := Open(path, 5)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if j.Len() != 5 {
+		t.Errorf("Len = %d at load, want immediate prune to 5", j.Len())
+	}
+	if _, ok := j.Get("/output/movie1.m4v"); ok {
+		t.Error("oldest record survived load-time prune")
+	}
+}
+
+func TestOpenToleratesTornTailAndGarbage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".history.jsonl")
+	good, _ := json.Marshal(rec(5, 55))
+	// A valid line, then a torn partial line (crash mid-append, no
+	// trailing newline), then a trailing newline from the next append
+	// start. Load must keep the good record and not fail.
+	content := append([]byte(nil), good...)
+	content = append(content, '\n')
+	content = append(content, `{"source_path": "movie.mkv", "output_pa`...)
+	if err := os.WriteFile(path, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	j, err := Open(path, 100)
+	if err != nil {
+		t.Fatalf("Open with torn tail: %v", err)
+	}
+	if j.Len() != 1 {
+		t.Fatalf("Len = %d, want 1 good record", j.Len())
+	}
+	if _, ok := j.Get("/output/movie5.m4v"); !ok {
+		t.Error("good record lost alongside the torn tail")
+	}
+
+	// And the journal must remain appendable after loading a torn tail.
+	if err := j.Append(rec(6, 66)); err != nil {
+		t.Fatalf("Append after torn-tail load: %v", err)
+	}
+	if j.Len() != 2 {
+		t.Errorf("Len = %d after append, want 2", j.Len())
+	}
+}
+
+func TestConcurrentAppendsSerialize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".history.jsonl")
+	j, err := Open(path, 10000)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	const workers, each = 8, 50
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < each; i++ {
+				n := w*each + i + 1
+				if err := j.Append(rec(n, int64(n))); err != nil {
+					t.Errorf("Append %d: %v", n, err)
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+
+	// Every record must be present and whole; interleaved partial writes
+	// would surface as parse failures on reopen.
+	j2, err := Open(path, 10000)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	if j2.Len() != workers*each {
+		t.Fatalf("reopen Len = %d, want %d", j2.Len(), workers*each)
+	}
+	for n := 1; n <= workers*each; n++ {
+		if _, ok := j2.Get("/output/movie" + strconv.Itoa(n) + ".m4v"); !ok {
+			t.Errorf("record %d missing after concurrent appends", n)
+		}
+	}
+}
+
+func TestOpenAbsentFileIsEmpty(t *testing.T) {
+	j, err := Open(filepath.Join(t.TempDir(), "missing.jsonl"), 100)
+	if err != nil {
+		t.Fatalf("Open absent: %v", err)
+	}
+	if j.Len() != 0 {
+		t.Errorf("Len = %d for absent journal, want 0", j.Len())
+	}
+}
