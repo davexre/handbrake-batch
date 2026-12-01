@@ -290,3 +290,5 @@ No `Makefile` in v1 — `docker compose` is the primary interface.
 - Plex / Jellyfin library rescan notifications
 - Metadata lookup or automatic file renaming
 - Per-content-type preset routing
+
+Workstream sequencing and status live in `docs/workstreams.md`.
