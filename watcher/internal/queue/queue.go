@@ -127,6 +127,41 @@ func (q *Queue) MarkFailed(sourcePath, lastError string, maxAttempts int) {
 	}
 }
 
+// RestoreFailed seeds a job with its durable failure state at discovery
+// time: the attempt count and last error come from its .failed sidecar
+// (docs/adr/0002). A spent budget (attempts >= maxAttempts) parks the
+// job; a partial budget re-enqueues it as pending with attempts preserved
+// — backoff timers start fresh after a restart by design. Jobs already
+// known to the queue are left untouched (a running job must not be
+// demoted by a rediscovery).
+func (q *Queue) RestoreFailed(sourcePath, outputPath, relativePath string, attempts int, lastError string, maxAttempts int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if _, ok := q.ready[sourcePath]; ok {
+		return
+	}
+	if _, ok := q.parked[sourcePath]; ok {
+		return
+	}
+
+	job := &Job{
+		SourcePath:   sourcePath,
+		OutputPath:   outputPath,
+		RelativePath: relativePath,
+		Attempts:     attempts,
+		LastError:    lastError,
+		CreatedAt:    nowNano(),
+	}
+	if attempts >= maxAttempts {
+		job.Status = StatusParked
+		q.parked[sourcePath] = job
+		return
+	}
+	job.Status = StatusPending
+	q.ready[sourcePath] = job
+}
+
 // Rearm moves a parked job back to the ready set with a fresh attempt count.
 func (q *Queue) Rearm(sourcePath string) bool {
 	q.mu.Lock()
