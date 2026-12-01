@@ -2,6 +2,10 @@
 // docs/adr/0002: what happens to a file the poller reports as stable.
 // Every stable file is classified exactly once per report —
 //
+//	held        a held sidecar (ADR 0004) → restore as parked and stop:
+//	            the operator said "do not encode this until I say," and
+//	            no skip, re-arm, or budget rule may release it; only an
+//	            explicit Re-arm does
 //	skip        final output exists and the journal's recorded source
 //	            fingerprint matches → already encoded, do nothing
 //	inferred    final output exists but no journal entry (encoded before
@@ -175,6 +179,20 @@ func (p *Planner) OnStable(sourcePath string) {
 	if statErr != nil {
 		// Vanished between the poller's report and now. Nothing to
 		// decide; the poller re-reports if it returns changed.
+		return
+	}
+
+	// A hold outranks every rediscovery rule (ADR 0004). Checked before
+	// the skip oracle, the re-arm branch, and the budget restore —
+	// either of which would otherwise release the job — because a
+	// changed source (e.g. a Sonarr quality upgrade, even one landing
+	// while the watcher was down and mismatching the journal) is
+	// exactly the surprise a hold gates. Restore as parked regardless
+	// of budget; only the explicit Re-arm command clears this sidecar,
+	// flag and all.
+	if rec, err := state.Load(state.SidecarPath(final)); err == nil && rec.Held {
+		p.queue.RestoreHeld(sourcePath, processing, rel, rec.Attempts, rec.LastError)
+		log.Printf("restored held job (an explicit Re-arm releases it): file=%s attempts=%d", sourcePath, rec.Attempts)
 		return
 	}
 
