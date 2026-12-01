@@ -386,3 +386,37 @@ func TestRunJobOperatorCancelParksWithAttemptsPreserved(t *testing.T) {
 		t.Fatal("re-armed job did not dequeue")
 	}
 }
+
+func TestRunJobSuccessJournalsEncodeDuration(t *testing.T) {
+	cfg, q, jrnl, source, final := stage(t, 5)
+	// A fake that runs ~200ms so the stamped duration is observably
+	// above zero (the standard fakes finish in under a millisecond).
+	hb := writeScript(t, strings.Join([]string{
+		`out=""; prev=""`,
+		`for a in "$@"; do`,
+		`  if [ "$prev" = "-o" ]; then out="$a"; fi`,
+		`  prev="$a"`,
+		`done`,
+		`printf '%s\r' 'Encoding: task 1 of 1, 50.00 % (x fps)'`,
+		`sleep 0.2`,
+		`if [ -n "$out" ]; then : > "$out"; fi`,
+		`echo 'libhb: work result = 0'`,
+		`exit 0`,
+	}, "\n"))
+	enc := newTestEncoder(t, hb)
+	processing := processingPathFor(t, cfg, source)
+	stop := make(chan struct{})
+
+	q.Enqueue(source, processing, "movie.mkv", false)
+	job := q.Dequeue()
+
+	runJob(0, q, enc, cfg, stop, job, inflight.New(), jrnl)
+
+	rec, ok := jrnl.Get(final)
+	if !ok {
+		t.Fatal("success was not journaled")
+	}
+	if rec.DurationMs < 150 {
+		t.Errorf("DurationMs = %d, want >= 150 from the sleeping fake", rec.DurationMs)
+	}
+}

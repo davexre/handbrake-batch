@@ -35,6 +35,9 @@ type Config struct {
 	// HistoryMaxEntries bounds the append-only completion journal
 	// (<output>/.history.jsonl); the oldest entries are pruned first.
 	HistoryMaxEntries int
+	// APIPort is the dashboard + HTTP API listen port (ADR 0003).
+	// No auth by decision: the LAN is the trust boundary.
+	APIPort int
 }
 
 var defaults = map[string]string{
@@ -55,6 +58,7 @@ var defaults = map[string]string{
 	"PUID":                "1000",
 	"PGID":                "1000",
 	"HISTORY_MAX_ENTRIES": "10000",
+	"API_PORT":            "8080",
 }
 
 // envOrDefault returns the environment variable value, or the baked-in
@@ -121,6 +125,7 @@ func Load() (*Config, error) {
 		PUID:              envInt("PUID", 1000),
 		PGID:              envInt("PGID", 1000),
 		HistoryMaxEntries: envInt("HISTORY_MAX_ENTRIES", journal.DefaultMaxEntries),
+		APIPort:           envInt("API_PORT", 8080),
 	}
 
 	// Apply config.json overrides only for env vars that are not explicitly
@@ -227,6 +232,14 @@ func jsonKeys() []flatOverride {
 				return err
 			}
 			c.HistoryMaxEntries = n
+			return nil
+		}},
+		{"API_PORT", func(c *Config, v string) error {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return err
+			}
+			c.APIPort = n
 			return nil
 		}},
 	}
