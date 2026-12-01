@@ -270,3 +270,155 @@ func TestSnapshotReturnsCopiesSplitBySet(t *testing.T) {
 		}
 	}
 }
+
+func TestDequeueIsFIFOByAge(t *testing.T) {
+	q := NewQueue()
+	q.Enqueue("/in/a.mkv", "/proc/a.m4v", "a.mkv", false)
+	q.Enqueue("/in/b.mkv", "/proc/b.m4v", "b.mkv", false)
+	q.Enqueue("/in/c.mkv", "/proc/c.m4v", "c.mkv", false)
+
+	for i, want := range []string{"/in/a.mkv", "/in/b.mkv", "/in/c.mkv"} {
+		job := jobAt(t, q)
+		if job.SourcePath != want {
+			t.Errorf("Dequeue #%d = %q, want %q — FIFO by age is the contract (ADR 0004)", i, job.SourcePath, want)
+		}
+	}
+	if job := q.Dequeue(); job != nil {
+		t.Errorf("Dequeue after drain = %+v, want nil", job)
+	}
+}
+
+func TestRediscoveryKeepsPositionFreshCyclesAppend(t *testing.T) {
+	q := NewQueue()
+	q.Enqueue("/in/a.mkv", "/proc/a.m4v", "a.mkv", false)
+	q.Enqueue("/in/b.mkv", "/proc/b.m4v", "b.mkv", false)
+
+	// A plain rediscovery of a pending job is the same cycle: it must
+	// not jump the queue (map iteration order is not a contract; the
+	// seq is).
+	q.Enqueue("/in/a.mkv", "/proc/a2.m4v", "a.mkv", false)
+	if job := jobAt(t, q); job.SourcePath != "/in/a.mkv" {
+		t.Fatalf("rediscovered job lost its position: %+v", job)
+	}
+
+	// A re-armed (reset) job is a fresh cycle: it appends behind
+	// everything already queued.
+	q.Enqueue("/in/c.mkv", "/proc/c.m4v", "c.mkv", false)
+	q.MarkCancelled("/in/c.mkv", "cancelled by operator")
+	if !q.Rearm("/in/c.mkv") {
+		t.Fatal("Rearm reported no parked job")
+	}
+	if job := jobAt(t, q); job.SourcePath != "/in/b.mkv" {
+		t.Fatalf("after re-arm, Dequeue = %q, want b.mkv first", job.SourcePath)
+	}
+	if job := jobAt(t, q); job.SourcePath != "/in/c.mkv" {
+		t.Fatalf("re-armed job = %q, want it appended behind b.mkv", job.SourcePath)
+	}
+}
+
+func TestMoveUpAndMoveDown(t *testing.T) {
+	q := NewQueue()
+	q.Enqueue("/in/a.mkv", "/proc/a.m4v", "a.mkv", false)
+	q.Enqueue("/in/b.mkv", "/proc/b.m4v", "b.mkv", false)
+	q.Enqueue("/in/c.mkv", "/proc/c.m4v", "c.mkv", false)
+
+	// Move c up two slots: it goes first; a and b keep their relative
+	// order behind it (c a b).
+	if !q.MoveUp("/in/c.mkv") {
+		t.Fatal("MoveUp(c) reported no move")
+	}
+	if !q.MoveUp("/in/c.mkv") {
+		t.Fatal("second MoveUp(c) reported no move")
+	}
+	for i, want := range []string{"/in/c.mkv", "/in/a.mkv", "/in/b.mkv"} {
+		if job := jobAt(t, q); job.SourcePath != want {
+			t.Fatalf("after moves, Dequeue #%d = %q, want %q", i, job.SourcePath, want)
+		}
+	}
+
+	// Boundaries refuse: already first / already last. The drained jobs
+	// must leave the ready set first — MarkDone is the worker's
+	// teardown — or the re-enqueue just refreshes running entries.
+	for _, src := range []string{"/in/c.mkv", "/in/a.mkv", "/in/b.mkv"} {
+		q.MarkDone(src)
+	}
+	q.Enqueue("/in/a.mkv", "/proc/a.m4v", "a.mkv", false)
+	q.Enqueue("/in/b.mkv", "/proc/b.m4v", "b.mkv", false)
+	if q.MoveUp("/in/a.mkv") {
+		t.Error("MoveUp on the first job reported a move")
+	}
+	if q.MoveDown("/in/b.mkv") {
+		t.Error("MoveDown on the last job reported a move")
+	}
+
+	// Move down through the middle.
+	if !q.MoveDown("/in/a.mkv") {
+		t.Fatal("MoveDown(a) reported no move")
+	}
+	if job := jobAt(t, q); job.SourcePath != "/in/b.mkv" {
+		t.Fatalf("after MoveDown(a), first out = %q, want b.mkv", job.SourcePath)
+	}
+
+	// Only pending jobs move; running and unknown refuse.
+	running := jobAt(t, q) // a.mkv running
+	if q.MoveUp(running.SourcePath) || q.MoveDown(running.SourcePath) {
+		t.Error("a running job moved; moves are for queued jobs")
+	}
+	if q.MoveUp("/in/nope.mkv") {
+		t.Error("MoveUp on an unknown source reported a move")
+	}
+}
+
+func TestMarkHeldParksPendingOnly(t *testing.T) {
+	q := NewQueue()
+	q.Enqueue("/in/a.mkv", "/proc/a.m4v", "a.mkv", false)
+	q.Enqueue("/in/b.mkv", "/proc/b.m4v", "b.mkv", false)
+	running := jobAt(t, q) // FIFO: a.mkv leaves first and runs; b.mkv pending
+
+	held, ok := q.MarkHeld("/in/b.mkv", "held by operator")
+	if !ok {
+		t.Fatal("MarkHeld refused a pending job")
+	}
+	if !q.IsParked("/in/b.mkv") {
+		t.Fatal("held job not parked")
+	}
+	if held.LastError != "held by operator" {
+		t.Errorf("held reason = %q, want \"held by operator\"", held.LastError)
+	}
+	if job := q.Dequeue(); job != nil {
+		t.Fatalf("held job dequeued: %+v", job)
+	}
+
+	// A running job is Cancel's to stop, never Hold's.
+	if _, ok := q.MarkHeld(running.SourcePath, "held by operator"); ok {
+		t.Error("MarkHeld accepted a running job")
+	}
+	if _, ok := q.MarkHeld("/in/nope.mkv", "held by operator"); ok {
+		t.Error("MarkHeld accepted an unknown source")
+	}
+}
+
+func TestRestoreHeldParksRegardlessOfBudget(t *testing.T) {
+	// The ADR 0004 exception: an unspent held budget does NOT resume
+	// after a restart, unlike RestoreFailed's rule.
+	q := NewQueue()
+	q.RestoreHeld("/in/a.mkv", "/proc/a.m4v", "a.mkv", 0, "held by operator")
+	if !q.IsParked("/in/a.mkv") {
+		t.Fatal("held restore re-enqueued an unspent budget")
+	}
+	_, parked := q.Snapshot()
+	if len(parked) != 1 || parked[0].LastError != "held by operator" {
+		t.Fatalf("parked snapshot = %+v, want the held reason carried", parked)
+	}
+	if job := q.Dequeue(); job != nil {
+		t.Fatalf("restored held job dequeued: %+v", job)
+	}
+
+	// Already-known jobs are never demoted, like every restore.
+	q2 := NewQueue()
+	q2.Enqueue("/in/a.mkv", "/proc/a.m4v", "a.mkv", false)
+	q2.RestoreHeld("/in/a.mkv", "/proc/a.m4v", "a.mkv", 0, "held by operator")
+	if job := q2.Dequeue(); job == nil {
+		t.Fatal("held restore demoted a ready job out of the queue")
+	}
+}
