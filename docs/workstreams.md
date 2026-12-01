@@ -11,9 +11,11 @@ before planning anything — it is the status source of truth.
 | 2 | Durable state — `.failed` sidecars + JSONL completion journal (skip oracle, inferred-completion bootstrap, re-arm fix) | [ADR 0002](adr/0002-sidecars-and-journal-state-model.md) | #7, #8 | Merged 2026-12-01 |
 | 3 | Web UI / HTTP API — queue dashboard + basic metrics | [ADR 0003](adr/0003-dashboard-and-http-api.md) | — | Implementation complete on branch `web-ui`; awaiting operator soak, then merge |
 
-Roadmap items beyond workstream 3 (README "Roadmap") are unsequenced:
-Plex/Jellyfin rescan notifications, metadata lookup / renaming,
-per-content-type preset routing.
+Unsequenced future-work ideas live in GitHub Issues, labeled
+[`parking-lot`](https://github.com/davexre/handbrake-batch/issues?q=is%3Aissue+is%3Aopen+label%3Aparking-lot)
+(the README's Roadmap section points here too — this file never keeps
+its own copy of the list). A workstream starts when the operator
+sequences an item out of the parking lot.
 
 ## Workstream 3: decisions
 

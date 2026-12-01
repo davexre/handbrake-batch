@@ -341,10 +341,11 @@ scripts/smoke-web-ui.sh
 
 No `Makefile` in v1 — `docker compose` is the primary interface.
 
-## Roadmap (out of v1)
+## Roadmap
 
-- Plex / Jellyfin library rescan notifications
-- Metadata lookup or automatic file renaming
-- Per-content-type preset routing
-
-Workstream sequencing and status live in `docs/workstreams.md`.
+Future work is parked in GitHub Issues, labeled
+[`parking-lot`](https://github.com/davexre/handbrake-batch/issues?q=is%3Aissue+is%3Aopen+label%3Aparking-lot) —
+unsequenced ideas with their motivation and open questions; nothing
+there is committed. A workstream starts when the operator sequences an
+item out of the parking lot (new `docs/workstreams.md` row + ADR);
+workstream sequencing and status live in `docs/workstreams.md`.
