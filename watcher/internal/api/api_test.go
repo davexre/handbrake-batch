@@ -99,6 +99,20 @@ func TestDashboardPageServedAtRoot(t *testing.T) {
 	if !strings.Contains(string(page), "handbrake-batch") {
 		t.Error("served page does not look like the dashboard")
 	}
+
+	// Command buttons must ride data-attributes + the delegated
+	// listener. Interpolating file paths into inline onclick JS died
+	// on apostrophes — "Don't Look Up" killed every button on its row
+	// (issue #16) — and HTML-escaping cannot fix a JS string, because
+	// the attribute decoder runs before the JS engine. Pin the shape.
+	if strings.Contains(string(page), `onclick="post(`) {
+		t.Error("the page builds command handlers by interpolating paths into inline JS — the issue #16 class")
+	}
+	for _, cmd := range []string{"cancel", "hold", "rearm", "reencode", "reorder"} {
+		if !strings.Contains(string(page), `data-cmd="`+cmd+`"`) {
+			t.Errorf("the delegated listener has no %q command button", cmd)
+		}
+	}
 }
 
 func TestQueueFrameJoinsStatusAndProgress(t *testing.T) {
