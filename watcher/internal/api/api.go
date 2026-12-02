@@ -94,33 +94,35 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
 
 // frame is the dashboard's whole world in one JSON object: the pause
 // flag, the five metrics counts, and the queue split by status with
-// live progress joined in — plus sources re-arming after a change.
+// live progress joined in — plus sources awaiting stability (newly
+// arrived and still copying, or changed since last seen).
 // /api/queue returns it once and /api/progress streams it every second
 // — one derivation, both transports.
 type frame struct {
-	Paused   bool        `json:"paused"`
-	Counts   counts      `json:"counts"`
-	Running  []runView    `json:"running"`
-	Rearming []rearmView `json:"rearming"`
-	Queued   []jobView    `json:"queued"`
-	Parked   []jobView    `json:"parked"`
+	Paused   bool           `json:"paused"`
+	Counts   counts         `json:"counts"`
+	Running  []runView      `json:"running"`
+	Awaiting []awaitingView `json:"awaiting"`
+	Queued   []jobView      `json:"queued"`
+	Parked   []jobView      `json:"parked"`
 }
 
 type counts struct {
 	Queued   int   `json:"queued"`
 	Running  int   `json:"running"`
-	Rearming int   `json:"rearming"`
+	Awaiting int   `json:"awaiting"`
 	Parked   int   `json:"parked"`
 	Skipped  int64 `json:"skipped"`
 }
 
-// rearmView is a source with an unconsumed re-arm mark: it changed on
-// disk (e.g. a Sonarr quality upgrade, possibly mid-encode) and will
-// re-enter the queue with a fresh budget once it re-stabilizes. The
-// planner owns the marks; this view exists so the watcher's
-// "will re-process once stable" promise has a surface beyond the
-// console log.
-type rearmView struct {
+// awaitingView is a discovered source inside its stability window. It
+// will enter the queue and encode once it stops changing — a first-time
+// copy still growing into the input tree lands here exactly like a
+// changed source (issue #17: the mechanism is uniform; the old name
+// "re-arming" told only the changed half). The planner owns the change
+// marks (PendingRearms); this view exists so the watcher's "will
+// process once stable" promise has a surface beyond the console log.
+type awaitingView struct {
 	SourcePath string `json:"source_path"`
 }
 
@@ -149,13 +151,13 @@ func (s *Server) frame() frame {
 		Paused:   s.deps.Queue.Paused(),
 		Counts:   counts{Skipped: s.deps.Planner.SkipCount()},
 		Running:  []runView{},
-		Rearming: []rearmView{},
+		Awaiting: []awaitingView{},
 		Queued:   []jobView{},
 		Parked:   []jobView{},
 	}
 
 	for _, source := range s.deps.Planner.PendingRearms() {
-		f.Rearming = append(f.Rearming, rearmView{SourcePath: source})
+		f.Awaiting = append(f.Awaiting, awaitingView{SourcePath: source})
 	}
 
 	// Queued renders in dequeue order — FIFO by age with manual moves
@@ -195,11 +197,11 @@ func (s *Server) frame() frame {
 
 	f.Counts.Queued = len(f.Queued)
 	f.Counts.Running = len(f.Running)
-	f.Counts.Rearming = len(f.Rearming)
+	f.Counts.Awaiting = len(f.Awaiting)
 	f.Counts.Parked = len(f.Parked)
 	sort.Slice(f.Running, func(i, j int) bool { return f.Running[i].SourcePath < f.Running[j].SourcePath })
 	sort.Slice(f.Parked, func(i, j int) bool { return f.Parked[i].SourcePath < f.Parked[j].SourcePath })
-	// Rearming comes pre-sorted from the planner; queued was built in
+	// Awaiting comes pre-sorted from the planner; queued was built in
 	// seq order above.
 	return f
 }

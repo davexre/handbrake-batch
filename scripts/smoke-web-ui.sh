@@ -10,8 +10,9 @@
 #                              budget kept and a sidecar written
 #          re-arm              the parked job finishes with a fresh budget
 #          source change       a file overwritten mid-encode (Sonarr
-#                              upgrade) shows as re-arming — never
-#                              vanishing — then re-encodes once stable
+#                              upgrade) shows as awaiting stability —
+#                              never vanishing — then re-encodes once
+#                              stable
 #   run 2  restart             the startup scan skips both completed
 #                              files (journal oracle) and the skipped
 #                              count shows in the frame
@@ -161,15 +162,16 @@ curl -s "http://127.0.0.1:$API/api/history" | grep -q '"avg_duration_ms":[0-9]' 
   || { echo "FAIL: no average duration"; exit 1; }
 COUNT2=$(invocations)
 
-echo "== source change mid-encode: visible as re-arming =="
+echo "== source change mid-encode: visible as awaiting stability =="
 printf 'mid-v1' > "$IN/mid.mkv"
 wait_for 'frame | grep -q "mid.mkv" && frame | grep -q "\"progress\"" && echo yes || echo no' "mid.mkv running"
 # A Sonarr-style quality upgrade overwriting the file mid-encode: the
 # watcher stops the stale encode and promises a fresh one once the file
-# re-stabilizes. That promise must be visible as re-arming — the soak
-# found the file used to vanish from the dashboard for the whole window.
+# re-stabilizes. That promise must be visible as awaiting stability —
+# the soak found the file used to vanish from the dashboard for the
+# whole window.
 printf 'mid-v2-longer-higher-quality-rip' > "$IN/mid.mkv"
-wait_for 'frame | grep -Eq "\"rearming\":\[[^]]*mid\.mkv" && echo yes || echo no' "the changed source to show as re-arming"
+wait_for 'frame | grep -Eq "\"awaiting\":\[[^]]*mid\.mkv" && echo yes || echo no' "the changed source to show as awaiting stability"
 [ -f "$OUT/mid.m4v.failed" ] \
   && { echo "FAIL: source-change cancel wrote a sidecar (it is not a failure)"; exit 1; }
 wait_for '[ -e "$OUT/mid.m4v" ] && echo yes || echo no' "mid.m4v re-encoded once stable"
