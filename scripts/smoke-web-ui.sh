@@ -16,6 +16,10 @@
 #                              files (journal oracle) and the skipped
 #                              count shows in the frame
 #          re-encode           a completed job encodes again by command
+#          apostrophes         a file whose name carries a ' encodes,
+#                              journals, and re-encodes by command
+#                              (issue #16: the inline-JS buttons died
+#                              on exactly this name class)
 #          hold               a held queued job waits out its peers
 #                              AND a source upgrade; only Re-arm runs it
 #          order               queued files encode FIFO, and a manual
@@ -191,6 +195,20 @@ wait_for '[ "$(invocations)" -gt "$COUNT4" ] && echo yes || echo no' "the re-enc
 wait_for '[ -e "$OUT/movie.m4v" ] && [ "$(invocations)" -gt "$COUNT4" ] && echo yes || echo no' "movie.m4v republished"
 COUNT5=$(invocations)
 
+echo "== apostrophes: every path survives the round trip (issue #16) =="
+# The paths travel through variables and JSON only; the wait_for
+# conditions are single-quoted eval strings, so the apostrophe must
+# never appear inside them.
+printf 'media' > "$IN/don't stop.mkv"
+DSOUT="$OUT/don't stop.m4v"
+wait_for '[ -e "$DSOUT" ] && echo yes || echo no' "the apostrophe-named file to encode"
+DS="$(curl -s "http://127.0.0.1:$API/api/history?limit=100" | tr ',' '\n' | sed -n "s/.*\"output_path\":\"\([^\"]*don't stop.m4v\)\".*/\1/p" | head -1)"
+[ -n "$DS" ] || { echo "FAIL: apostrophe output missing from history"; echo "  (SMOKE_KEEP=1 preserves $TMP)"; exit 1; }
+RESP="$(post /api/reencode "{\"output_path\":\"$DS\"}")"
+echo "$RESP" | grep -q '"status":"queued"' \
+  || { echo "FAIL: reencode of an apostrophe-named file: $RESP"; echo "  (SMOKE_KEEP=1 preserves $TMP)"; exit 1; }
+wait_for '[ "$(grep -c "stop\.mkv" "$HBLOG")" -ge 2 ] && echo yes || echo no' "the re-encode to run"
+
 echo "== hold: a queued job waits out encodes and upgrades =="
 post /api/pause '{}' > /dev/null
 printf 'h-a' > "$IN/h-a.mkv"; printf 'h-b' > "$IN/h-b.mkv"; printf 'h-c' > "$IN/h-c.mkv"
@@ -267,6 +285,6 @@ kill -TERM $WPID; wait $WPID 2>/dev/null || true
 
 J="$OUT/.history.jsonl"
 ENTRIES=$(wc -l < "$J" | tr -d ' ')
-[ "$ENTRIES" -eq 11 ] || { echo "FAIL: journal has $ENTRIES entries, want 11 (movie, other, mid, movie re-encode, h-a, h-b, h-c, o-a, o-b, o-c, hold-r)"; exit 1; }
+[ "$ENTRIES" -eq 13 ] || { echo "FAIL: journal has $ENTRIES entries, want 13 (movie, other, mid, movie re-encode, don't stop ×2, h-a, h-b, h-c, o-a, o-b, o-c, hold-r)"; exit 1; }
 
 echo "SMOKE OK: encode=$COUNT1 after-cancel=$COUNT2 rearm-visible=$COUNT3 restart-skip=$COUNT4 reencode=$COUNT5 hold-and-reorder=run2 held-restart=run3 journal=$ENTRIES"

@@ -35,7 +35,7 @@ var (
 // changes: the startup log line shows it, so `docker compose logs` always
 // reveals which code the container is actually running (the image is only
 // refreshed on an explicit `docker compose build` / `up --build`).
-const buildVersion = "2026-12-01-queue-control"
+const buildVersion = "2026-12-02-command-buttons"
 
 func main() {
 	flag.Parse()

@@ -112,6 +112,11 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const base = (p) => p.split("/").pop();
+// esc is for HTML text and attribute contexts ONLY — never for JS
+// string literals: it does not escape the single quote, and no amount
+// of HTML-escaping could, because the attribute decoder runs before
+// the JS engine. Command buttons therefore use data-attributes, never
+// inline JS (issue #16).
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const fmtDur = (ms) => {
   if (!ms) return "unknown";
@@ -144,6 +149,24 @@ async function post(path, body) {
   } catch (e) { flash("request failed"); return false; }
 }
 
+// Command buttons carry their data in attributes, never in inline JS:
+// interpolating a file path into a JS string dies on apostrophes
+// ("Don't Look Up" — issue #16), and HTML-escaping cannot save it,
+// because the attribute decoder runs before the JS engine. dataset
+// hands post() the true path; JSON.stringify does the rest.
+document.addEventListener("click", (ev) => {
+  const btn = ev.target.closest("button[data-cmd]");
+  if (!btn || btn.disabled) return;
+  const path = btn.dataset.path;
+  switch (btn.dataset.cmd) {
+    case "cancel":   post("/api/cancel", {source_path: path}); break;
+    case "hold":     post("/api/hold", {source_path: path}); break;
+    case "rearm":    post("/api/rearm", {source_path: path}); break;
+    case "reencode": post("/api/reencode", {output_path: path}); break;
+    case "reorder":  post("/api/reorder", {source_path: path, direction: btn.dataset.dir}); break;
+  }
+});
+
 function togglePause() { post($("pause-btn").dataset.paused === "yes" ? "/api/resume" : "/api/pause"); }
 
 function render(f) {
@@ -162,7 +185,7 @@ function render(f) {
       <div class="row"><span class="name">${esc(base(j.source_path))}</span>
         <span class="bar"><i style="width:${j.progress.toFixed(1)}%"></i></span>
         <span class="pct">${j.progress.toFixed(1)}%</span>
-        <button class="danger" onclick="post('/api/cancel', {source_path: '${esc(j.source_path)}'})">Cancel</button>
+        <button class="danger" data-cmd="cancel" data-path="${esc(j.source_path)}">Cancel</button>
       </div>
     </div>`).join("") : '<div class="empty">nothing running</div>';
 
@@ -179,9 +202,9 @@ function render(f) {
       <span class="name">${esc(base(j.source_path))}</span>
       ${j.attempts ? `<span class="meta">attempt ${j.attempts + 1}</span>` : ""}
       <span class="spacer"></span>
-      <button ${i === 0 ? "disabled" : ""} title="Encode earlier" onclick="post('/api/reorder', {source_path: '${esc(j.source_path)}', direction: 'up'})">&#9650;</button>
-      <button ${i === all.length - 1 ? "disabled" : ""} title="Encode later" onclick="post('/api/reorder', {source_path: '${esc(j.source_path)}', direction: 'down'})">&#9660;</button>
-      <button onclick="post('/api/hold', {source_path: '${esc(j.source_path)}'})">Hold</button>
+      <button ${i === 0 ? "disabled" : ""} title="Encode earlier" data-cmd="reorder" data-path="${esc(j.source_path)}" data-dir="up">&#9650;</button>
+      <button ${i === all.length - 1 ? "disabled" : ""} title="Encode later" data-cmd="reorder" data-path="${esc(j.source_path)}" data-dir="down">&#9660;</button>
+      <button data-cmd="hold" data-path="${esc(j.source_path)}">Hold</button>
     </div></li>`).join("") : '<li class="empty">queue is empty</li>';
 
   $("parked").innerHTML = f.parked.length ? f.parked.map(j => `
@@ -189,7 +212,7 @@ function render(f) {
       <span class="name">${esc(base(j.source_path))}</span>
       <span class="meta">parked after ${j.attempts} attempt${j.attempts === 1 ? "" : "s"}</span>
       <span class="spacer"></span>
-      <button onclick="post('/api/rearm', {source_path: '${esc(j.source_path)}'})">Re-arm</button>
+      <button data-cmd="rearm" data-path="${esc(j.source_path)}">Re-arm</button>
     </div>${j.last_error ? `<div class="err">${esc(j.last_error)}</div>` : ""}</li>`).join("")
     : '<li class="empty">nothing parked</li>';
 }
@@ -204,7 +227,7 @@ async function loadHistory() {
         <td class="name">${esc(base(e.source_path))}${e.witnessed ? "" : ' <span class="meta">(inferred)</span>'}</td>
         <td class="num">${new Date(e.completed_at).toLocaleString()}</td>
         <td class="num">${fmtDur(e.duration_ms)}</td>
-        <td><button onclick="post('/api/reencode', {output_path: '${esc(e.output_path)}'})">Re-encode</button></td>
+        <td><button data-cmd="reencode" data-path="${esc(e.output_path)}">Re-encode</button></td>
       </tr>`).join("") : '<tr><td colspan="4" class="empty">no completions yet</td></tr>';
   } catch (e) { /* next tick retries via the 30s refresh */ }
 }
