@@ -34,7 +34,7 @@ func newServer(t *testing.T) (*httptest.Server, *queue.Queue, *inflight.Tracker,
 	q := queue.NewQueue()
 	tr := inflight.New()
 	// No poller runs in these tests, so the planner only supplies the
-	// skip counter and the re-arming list.
+	// skip counter and the awaiting-stability list.
 	planner := discovery.New(input, output, processing, 3, jrnl, q)
 
 	s := New(Deps{
@@ -165,7 +165,7 @@ func TestQueueFrameJoinsStatusAndProgress(t *testing.T) {
 	}
 }
 
-func TestQueueFrameListsRearmingSources(t *testing.T) {
+func TestQueueFrameListsAwaitingSources(t *testing.T) {
 	ts, _, _, _, input, _, planner := newServer(t)
 	source := filepath.Join(input, "movie.mkv")
 	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
@@ -173,26 +173,28 @@ func TestQueueFrameListsRearmingSources(t *testing.T) {
 	}
 
 	// A change observed on disk (the mid-encode Sonarr-upgrade case):
-	// the mark exists until the file's next stable report.
+	// the mark exists until the file's next stable report. The same
+	// marks fire for a first-time copy still growing (issue #17), which
+	// is why the surface is named "awaiting stability".
 	planner.OnChange(source)
 
 	var f frame
 	getJSON(t, ts.URL+"/api/queue", &f)
-	if f.Counts.Rearming != 1 || len(f.Rearming) != 1 || f.Rearming[0].SourcePath != source {
-		t.Fatalf("frame re-arming = %+v (count %d), want the changed source", f.Rearming, f.Counts.Rearming)
+	if f.Counts.Awaiting != 1 || len(f.Awaiting) != 1 || f.Awaiting[0].SourcePath != source {
+		t.Fatalf("frame awaiting = %+v (count %d), want the changed source", f.Awaiting, f.Counts.Awaiting)
 	}
 	// Deliberately not counted as queued: the stability window exists
 	// precisely because the file is not ready to encode.
 	if f.Counts.Queued != 0 {
-		t.Errorf("counts.Queued = %d, want 0 — a re-arming source is not queued", f.Counts.Queued)
+		t.Errorf("counts.Queued = %d, want 0 — an awaiting source is not queued", f.Counts.Queued)
 	}
 
 	// The next stable report consumes the mark and enqueues the job:
-	// the file moves from re-arming to queued.
+	// the file moves from awaiting stability to queued.
 	planner.OnStable(source)
 	getJSON(t, ts.URL+"/api/queue", &f)
-	if f.Counts.Rearming != 0 {
-		t.Fatalf("re-arming survived the stable report: %+v", f.Rearming)
+	if f.Counts.Awaiting != 0 {
+		t.Fatalf("awaiting survived the stable report: %+v", f.Awaiting)
 	}
 	if f.Counts.Queued != 1 {
 		t.Errorf("counts.Queued = %d after the stable report, want the re-armed job", f.Counts.Queued)
@@ -424,11 +426,11 @@ func TestHistoryEndpointReturnsNewestWithAverage(t *testing.T) {
 
 	appendRec := func(name string, dur int64) {
 		if err := jrnl.Append(journal.Record{
-			SourcePath:  filepath.Join(input, name+".mkv"),
-			OutputPath:  filepath.Join(output, name+".m4v"),
-			SourceSize:  1,
-			Witnessed:   true,
-			DurationMs:  dur,
+			SourcePath: filepath.Join(input, name+".mkv"),
+			OutputPath: filepath.Join(output, name+".m4v"),
+			SourceSize: 1,
+			Witnessed:  true,
+			DurationMs: dur,
 		}); err != nil {
 			t.Fatal(err)
 		}

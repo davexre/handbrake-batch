@@ -138,12 +138,15 @@ func (p *Planner) SkipCount() int64 {
 }
 
 // PendingRearms returns the source paths with an unconsumed re-arm
-// mark: a change was observed (e.g. a Sonarr quality upgrade, possibly
-// mid-encode) and the file will re-enter the queue with a fresh budget
-// once it re-stabilizes. The dashboard shows these as re-arming — the
-// watcher's "will re-process once stable" promise used to be
+// mark: a change was observed and the file will enter the queue once
+// it re-stabilizes. The mark mechanism is uniform — a first-time copy
+// still growing into the input tree fires the same change reports as a
+// Sonarr quality upgrade — so the dashboard shows these under the
+// broader name "awaiting stability" (issue #17); the mark itself stays
+// a re-arm: the next stable report re-enqueues with a fresh budget.
+// The watcher's "will process once stable" promise used to be
 // console-log-only, and the file vanished from the UI between the
-// cancel and its re-enqueue.
+// observation and its enqueue.
 //
 // A mark whose source has vanished is consumed here instead of listed:
 // nothing can ever report a vanished file stable again, and a file

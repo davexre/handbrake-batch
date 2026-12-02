@@ -75,7 +75,7 @@
   <div class="counts">
     <span class="count"><span class="label">queued</span> <b id="c-queued">0</b></span>
     <span class="count"><span class="label">running</span> <b id="c-running">0</b></span>
-    <span class="count"><span class="label">re-arming</span> <b id="c-rearming">0</b></span>
+    <span class="count"><span class="label">awaiting</span> <b id="c-awaiting">0</b></span>
     <span class="count"><span class="label">parked</span> <b id="c-parked">0</b></span>
     <span class="count"><span class="label">skipped</span> <b id="c-skipped">0</b></span>
   </div>
@@ -89,8 +89,8 @@
     <div id="running"><div class="empty">nothing running</div></div>
   </section>
   <section>
-    <h2>Re-arming</h2>
-    <div id="rearming"><div class="empty">nothing re-arming</div></div>
+    <h2>Awaiting stability</h2>
+    <div id="awaiting"><div class="empty">nothing awaiting stability</div></div>
   </section>
   <section>
     <h2>Queued</h2>
@@ -172,7 +172,7 @@ function togglePause() { post($("pause-btn").dataset.paused === "yes" ? "/api/re
 function render(f) {
   $("c-queued").textContent = f.counts.queued;
   $("c-running").textContent = f.counts.running;
-  $("c-rearming").textContent = f.counts.rearming;
+  $("c-awaiting").textContent = f.counts.awaiting;
   $("c-parked").textContent = f.counts.parked;
   $("c-skipped").textContent = f.counts.skipped;
 
@@ -189,13 +189,15 @@ function render(f) {
       </div>
     </div>`).join("") : '<div class="empty">nothing running</div>';
 
-  // A changed source (e.g. a Sonarr upgrade, possibly mid-encode) sits
-  // out its stability window here before re-entering the queue.
-  $("rearming").innerHTML = f.rearming.length ? f.rearming.map(j => `
+  // A discovered source inside its stability window — a first-time
+  // copy still growing into the input tree, or a changed source (e.g.
+  // a Sonarr upgrade, possibly mid-encode) — sits here until it stops
+  // changing (issue #17).
+  $("awaiting").innerHTML = f.awaiting.length ? f.awaiting.map(j => `
     <div class="card"><div class="row">
       <span class="name">${esc(base(j.source_path))}</span>
-      <span class="meta">source changed; will re-encode once stable</span>
-    </div></div>`).join("") : '<div class="empty">nothing re-arming</div>';
+      <span class="meta">still changing; will encode once stable</span>
+    </div></div>`).join("") : '<div class="empty">nothing awaiting stability</div>';
 
   $("queued").innerHTML = f.queued.length ? f.queued.map((j, i, all) => `
     <li><div class="row">
