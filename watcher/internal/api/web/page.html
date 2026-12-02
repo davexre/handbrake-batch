@@ -128,6 +128,43 @@ const fmtDur = (ms) => {
   return Math.floor(m / 60) + "h " + (m % 60) + "m";
 };
 
+// Reorder icons are inline SVG, not Unicode glyphs (issue #26): the
+// double-triangle codepoints (U+23EB/U+23EC) depend on symbol-font
+// availability and rendered as unrelated objects on boxes without the
+// right font. currentColor keeps the existing button styling.
+const icoTop    = '<svg width="10" height="12" viewBox="0 0 10 12" aria-hidden="true"><path fill="currentColor" d="M5 0 10 5H0zM5 6.5 10 11.5H0z"/></svg>';
+const icoUp     = '<svg width="10" height="12" viewBox="0 0 10 12" aria-hidden="true"><path fill="currentColor" d="M5 3 10 9H0z"/></svg>';
+const icoDown   = '<svg width="10" height="12" viewBox="0 0 10 12" aria-hidden="true"><path fill="currentColor" d="M5 9 0 3h10z"/></svg>';
+const icoBottom = '<svg width="10" height="12" viewBox="0 0 10 12" aria-hidden="true"><path fill="currentColor" d="M5 12 0 6.5h10zM5 6 0 .5h10z"/></svg>';
+
+// Press-aware, diff-skipped rendering (issue #27): the frame arrives
+// every second, and swapping the DOM mid-click swallowed presses — the
+// click dispatched on the common ancestor, never the button, so
+// nothing happened at all. setHTML only touches the DOM when the
+// rendered HTML actually changed (steady-state frames rebuild
+// nothing); render defers to pointerup while a press is active, so the
+// element a click starts on is the element it lands on.
+const htmlCache = new Map();
+function setHTML(el, html) {
+  if (htmlCache.get(el) === html) return;
+  htmlCache.set(el, html);
+  el.innerHTML = html;
+}
+
+let pressDepth = 0;
+let deferredFrame = null;
+document.addEventListener("pointerdown", () => { pressDepth++; });
+for (const evName of ["pointerup", "pointercancel"]) {
+  document.addEventListener(evName, () => {
+    if (pressDepth > 0) pressDepth--;
+    if (pressDepth === 0 && deferredFrame) {
+      const f = deferredFrame;
+      deferredFrame = null;
+      render(f);
+    }
+  });
+}
+
 let flashTimer = null;
 function flash(msg, ok = true) {
   const el = $("flash");
@@ -175,6 +212,10 @@ document.addEventListener("click", (ev) => {
 function togglePause() { post($("pause-btn").dataset.paused === "yes" ? "/api/resume" : "/api/pause"); }
 
 function render(f) {
+  // Never swap the DOM under an active press (issue #27): hold the
+  // frame until the pointer releases.
+  if (pressDepth > 0) { deferredFrame = f; return; }
+
   $("c-queued").textContent = f.counts.queued;
   $("c-running").textContent = f.counts.running;
   $("c-awaiting").textContent = f.counts.awaiting;
@@ -185,46 +226,46 @@ function render(f) {
   btn.dataset.paused = f.paused ? "yes" : "no";
   btn.textContent = f.paused ? "Resume" : "Pause";
 
-  $("running").innerHTML = f.running.length ? f.running.map(j => `
+  setHTML($("running"), f.running.length ? f.running.map(j => `
     <div class="card">
       <div class="row"><span class="name">${esc(base(j.source_path))}</span>
         <span class="bar"><i style="width:${j.progress.toFixed(1)}%"></i></span>
         <span class="pct">${j.progress.toFixed(1)}%</span>
         <button class="danger" data-cmd="cancel" data-path="${esc(j.source_path)}">Cancel</button>
       </div>
-    </div>`).join("") : '<div class="empty">nothing running</div>';
+    </div>`).join("") : '<div class="empty">nothing running</div>');
 
   // A discovered source inside its stability window — a first-time
   // copy still growing into the input tree, or a changed source (e.g.
   // a Sonarr upgrade, possibly mid-encode) — sits here until it stops
   // changing (issues #17, #18). The countdown comes from the poller's
   // stability clock, so the state is legible instead of mysterious.
-  $("awaiting").innerHTML = f.awaiting.length ? f.awaiting.map(j => `
+  setHTML($("awaiting"), f.awaiting.length ? f.awaiting.map(j => `
     <div class="card"><div class="row">
       <span class="name">${esc(base(j.source_path))}</span>
       <span class="meta">${j.eligible_in_sec > 0 ? "eligible in ~" + j.eligible_in_sec + "s" : "eligible now"}</span>
-    </div></div>`).join("") : '<div class="empty">nothing awaiting stability</div>';
+    </div></div>`).join("") : '<div class="empty">nothing awaiting stability</div>');
 
-  $("queued").innerHTML = f.queued.length ? f.queued.map((j, i, all) => `
+  setHTML($("queued"), f.queued.length ? f.queued.map((j, i, all) => `
     <li><div class="row">
       <span class="name">${esc(base(j.source_path))}</span>
       ${j.attempts ? `<span class="meta">attempt ${j.attempts + 1}</span>` : ""}
       <span class="spacer"></span>
-      <button ${i === 0 ? "disabled" : ""} title="Encode first" data-cmd="reorder" data-path="${esc(j.source_path)}" data-dir="top">&#9971;</button>
-      <button ${i === 0 ? "disabled" : ""} title="Encode earlier" data-cmd="reorder" data-path="${esc(j.source_path)}" data-dir="up">&#9650;</button>
-      <button ${i === all.length - 1 ? "disabled" : ""} title="Encode later" data-cmd="reorder" data-path="${esc(j.source_path)}" data-dir="down">&#9660;</button>
-      <button ${i === all.length - 1 ? "disabled" : ""} title="Encode last" data-cmd="reorder" data-path="${esc(j.source_path)}" data-dir="bottom">&#9972;</button>
+      <button ${i === 0 ? "disabled" : ""} title="Encode first" data-cmd="reorder" data-path="${esc(j.source_path)}" data-dir="top">${icoTop}</button>
+      <button ${i === 0 ? "disabled" : ""} title="Encode earlier" data-cmd="reorder" data-path="${esc(j.source_path)}" data-dir="up">${icoUp}</button>
+      <button ${i === all.length - 1 ? "disabled" : ""} title="Encode later" data-cmd="reorder" data-path="${esc(j.source_path)}" data-dir="down">${icoDown}</button>
+      <button ${i === all.length - 1 ? "disabled" : ""} title="Encode last" data-cmd="reorder" data-path="${esc(j.source_path)}" data-dir="bottom">${icoBottom}</button>
       <button data-cmd="hold" data-path="${esc(j.source_path)}">Hold</button>
-    </div></li>`).join("") : '<li class="empty">queue is empty</li>';
+    </div></li>`).join("") : '<li class="empty">queue is empty</li>');
 
-  $("parked").innerHTML = f.parked.length ? f.parked.map(j => `
+  setHTML($("parked"), f.parked.length ? f.parked.map(j => `
     <li><div class="row">
       <span class="name">${esc(base(j.source_path))}</span>
       <span class="meta">parked after ${j.attempts} attempt${j.attempts === 1 ? "" : "s"}</span>
       <span class="spacer"></span>
       <button data-cmd="rearm" data-path="${esc(j.source_path)}">Re-arm</button>
     </div>${j.last_error ? `<div class="err">${esc(j.last_error)}</div>` : ""}</li>`).join("")
-    : '<li class="empty">nothing parked</li>';
+    : '<li class="empty">nothing parked</li>');
 }
 
 async function loadHistory() {
@@ -232,13 +273,13 @@ async function loadHistory() {
     const r = await fetch("/api/history?limit=20");
     const h = await r.json();
     $("avg").textContent = h.avg_duration_ms ? " · avg " + fmtDur(h.avg_duration_ms) : "";
-    $("history").innerHTML = h.entries.length ? h.entries.map(e => `
+    setHTML($("history"), h.entries.length ? h.entries.map(e => `
       <tr>
         <td class="name">${esc(base(e.source_path))}${e.witnessed ? "" : ' <span class="meta">(inferred)</span>'}</td>
         <td class="num">${new Date(e.completed_at).toLocaleString()}</td>
         <td class="num">${fmtDur(e.duration_ms)}</td>
         <td><button data-cmd="reencode" data-path="${esc(e.output_path)}">Re-encode</button></td>
-      </tr>`).join("") : '<tr><td colspan="4" class="empty">no completions yet</td></tr>';
+      </tr>`).join("") : '<tr><td colspan="4" class="empty">no completions yet</td></tr>');
   } catch (e) { /* next tick retries via the 30s refresh */ }
 }
 
