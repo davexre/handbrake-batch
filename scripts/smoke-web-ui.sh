@@ -21,6 +21,9 @@
 #                              journals, and re-encodes by command
 #                              (issue #16: the inline-JS buttons died
 #                              on exactly this name class)
+#          re-encode behind    re-encoding a source WHILE it encodes
+#                              queues a second cycle behind it, no
+#                              refusal (issue #22)
 #          hold               a held queued job waits out its peers
 #                              AND a source upgrade; only Re-arm runs it
 #          order               queued files encode FIFO, and a manual
@@ -213,6 +216,27 @@ echo "$RESP" | grep -q '"status":"queued"' \
   || { echo "FAIL: reencode of an apostrophe-named file: $RESP"; echo "  (SMOKE_KEEP=1 preserves $TMP)"; exit 1; }
 wait_for '[ "$(grep -c "stop\.mkv" "$HBLOG")" -ge 2 ] && echo yes || echo no' "the re-encode to run"
 
+echo "== re-encode while running: queues behind, no refusal (#22) =="
+# Re-encode movie; while THAT encode is in flight, re-encode movie
+# again — the second command must queue a fresh cycle behind the
+# running one, not answer 409.
+RE1="$(post /api/reencode "{\"output_path\":\"$FINAL\"}")"
+echo "$RE1" | grep -q '"status":"queued"' \
+  || { echo "FAIL: first re-encode of the phase: $RE1"; exit 1; }
+# Pin MOVIE ITSELF in the running array: the previous phase's encode is
+# still in flight when this phase starts (its wait passes at encode
+# start), and that lingering progress must not satisfy this wait —
+# otherwise the second POST lands on a still-pending entry and no
+# behind-cycle exists.
+wait_for 'frame | grep -Eq "\"running\":\[[^]]*movie\.mkv" && echo yes || echo no' "movie itself encoding again"
+RE2="$(post /api/reencode "{\"output_path\":\"$FINAL\"}")"
+echo "$RE2" | grep -q '"status":"queued"' \
+  || { echo "FAIL: re-encode while running: $RE2"; echo "  (SMOKE_KEEP=1 preserves $TMP)"; exit 1; }
+COUNT_RE0=$(invocations)
+# COUNT_RE0 already includes the in-flight encode's invocation; only
+# the queued-behind cycle is still owed.
+wait_for '[ "$(invocations)" -ge $((COUNT_RE0 + 1)) ] && echo yes || echo no' "the queued-behind cycle to finish"
+
 echo "== hold: a queued job waits out encodes and upgrades =="
 post /api/pause '{}' > /dev/null
 printf 'h-a' > "$IN/h-a.mkv"; printf 'h-b' > "$IN/h-b.mkv"; printf 'h-c' > "$IN/h-c.mkv"
@@ -289,6 +313,6 @@ kill -TERM $WPID; wait $WPID 2>/dev/null || true
 
 J="$OUT/.history.jsonl"
 ENTRIES=$(wc -l < "$J" | tr -d ' ')
-[ "$ENTRIES" -eq 13 ] || { echo "FAIL: journal has $ENTRIES entries, want 13 (movie, other, mid, movie re-encode, don't stop ×2, h-a, h-b, h-c, o-a, o-b, o-c, hold-r)"; exit 1; }
+[ "$ENTRIES" -eq 15 ] || { echo "FAIL: journal has $ENTRIES entries, want 15 (movie ×4, other, mid, don't stop ×2, h-a, h-b, h-c, o-a, o-b, o-c, hold-r)"; exit 1; }
 
 echo "SMOKE OK: encode=$COUNT1 after-cancel=$COUNT2 rearm-visible=$COUNT3 restart-skip=$COUNT4 reencode=$COUNT5 hold-and-reorder=run2 held-restart=run3 journal=$ENTRIES"

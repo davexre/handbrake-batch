@@ -407,15 +407,41 @@ func TestReencodeCommand(t *testing.T) {
 		t.Fatalf("reencode with a vanished source = %d, want 410", resp.StatusCode)
 	}
 
-	// Already running: refuse rather than silently swallow the command.
+	// A re-encode of a source that is CURRENTLY encoding queues behind
+	// it (issue #22): no more 409. The fresh cycle is pending; the
+	// tracker keeps the current run in Running; the queued list hides
+	// the behind-cycle until the current run finishes.
 	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	_, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	tr.Start(inflight.Entry{SourcePath: source}, cancel)
-	if resp := postJSON(t, ts.URL+"/api/reencode", `{"output_path":"`+final+`"}`, &status); resp.StatusCode != http.StatusConflict {
-		t.Fatalf("reencode while running = %d, want 409", resp.StatusCode)
+	if resp := postJSON(t, ts.URL+"/api/reencode", `{"output_path":"`+final+`"}`, &status); resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("reencode while running = %d %v, want 202 (queued behind)", resp.StatusCode, status)
+	}
+	ready, _ := q.Snapshot()
+	if len(ready) != 1 || ready[0].Status != queue.StatusPending || ready[0].Attempts != 0 {
+		t.Fatalf("re-encode while running left %+v, want a fresh pending cycle", ready)
+	}
+	var f frame
+	getJSON(t, ts.URL+"/api/queue", &f)
+	if len(f.Running) != 1 || f.Running[0].SourcePath != source {
+		t.Fatalf("running = %+v, want the tracker's in-flight encode", f.Running)
+	}
+	if len(f.Queued) != 0 || f.Counts.Queued != 0 {
+		t.Fatalf("queued = %+v, want the behind-cycle hidden while its source runs", f.Queued)
+	}
+	if f.Counts.Running != 1 {
+		t.Errorf("counts.Running = %d, want 1", f.Counts.Running)
+	}
+
+	// The old job's teardown removes only its RUNNING entry (the WS3
+	// race fix): the queued-behind cycle survives it and encodes after.
+	q.MarkDone(source)
+	ready, _ = q.Snapshot()
+	if len(ready) != 1 || ready[0].Status != queue.StatusPending {
+		t.Fatalf("teardown consumed the queued-behind cycle: %+v", ready)
 	}
 }
 
