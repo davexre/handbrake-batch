@@ -147,9 +147,14 @@ type jobView struct {
 	CreatedAt  int64  `json:"created_at"` // unix seconds
 }
 
-// frame derives the snapshot view from the owning packages. The queue
-// is the single source for lifecycle status; the tracker only adds
-// progress for the jobs the queue says are running.
+// frame derives the snapshot view from the owning packages. Queued
+// and parked come from the queue; running comes from the tracker — the
+// live truth of what is encoding, and the owner of progress anyway.
+// The split matters for a re-encode queued behind a running job
+// (issue #22): the queue entry goes pending mid-encode, so the queue's
+// status alone would show the file as queued while it is visibly
+// mid-encode; the tracker keeps Running truthful, and Queued hides the
+// behind-cycle until the current run finishes.
 func (s *Server) frame() frame {
 	ready, parked := s.deps.Queue.Snapshot()
 	f := frame{
@@ -159,6 +164,14 @@ func (s *Server) frame() frame {
 		Awaiting: []awaitingView{},
 		Queued:   []jobView{},
 		Parked:   []jobView{},
+	}
+
+	for _, entry := range s.deps.Inflight.Snapshot() {
+		f.Running = append(f.Running, runView{
+			SourcePath:      entry.SourcePath,
+			FinalOutputPath: entry.FinalOutputPath,
+			Progress:        entry.Progress,
+		})
 	}
 
 	// Sources awaiting stability, with the poller's countdown: the
@@ -178,20 +191,18 @@ func (s *Server) frame() frame {
 
 	// Queued renders in dequeue order — FIFO by age with manual moves
 	// applied (ADR 0004) — so the page's up/down buttons operate on
-	// exactly the order the workers honor.
+	// exactly the order the workers honor. Sources currently encoding
+	// are excluded: their next cycle appears here when the current run
+	// finishes, not while it is still in flight.
 	pending := make([]queue.Job, 0, len(ready))
 	for _, job := range ready {
-		switch job.Status {
-		case queue.StatusRunning:
-			view := runView{SourcePath: job.SourcePath}
-			if entry, ok := s.deps.Inflight.Get(job.SourcePath); ok {
-				view.FinalOutputPath = entry.FinalOutputPath
-				view.Progress = entry.Progress
-			}
-			f.Running = append(f.Running, view)
-		case queue.StatusPending:
-			pending = append(pending, job)
+		if job.Status != queue.StatusPending {
+			continue
 		}
+		if _, inflight := s.deps.Inflight.Get(job.SourcePath); inflight {
+			continue
+		}
+		pending = append(pending, job)
 	}
 	sort.Slice(pending, func(i, j int) bool { return pending[i].EnqueueSeq < pending[j].EnqueueSeq })
 	for _, job := range pending {
@@ -449,11 +460,13 @@ func (s *Server) serveReencode(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusGone, map[string]string{"error": "source file no longer exists"})
 		return
 	}
-	if _, running := s.deps.Inflight.Get(rec.SourcePath); running {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "already running; cancel it first"})
-		return
-	}
 
+	// A re-encode of a source that is currently encoding queues a
+	// fresh cycle BEHIND the running one (issue #22): the running job
+	// finishes (its teardown removes only its own running entry — the
+	// WS3 race fix), and the fresh cycle encodes after it. The frame
+	// keeps the two honest: Running reads the tracker, Queued hides a
+	// cycle whose source is still in flight.
 	// Fresh encode, fresh budget (GLOSSARY: Re-encode), replacing the
 	// existing output via the usual atomic publish. Any failure record
 	// against this output dies with the command, matching the
