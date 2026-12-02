@@ -422,3 +422,49 @@ func TestRestoreHeldParksRegardlessOfBudget(t *testing.T) {
 		t.Fatal("held restore demoted a ready job out of the queue")
 	}
 }
+
+func TestMoveTopAndMoveBottom(t *testing.T) {
+	q := NewQueue()
+	q.Enqueue("/in/a.mkv", "/proc/a.m4v", "a.mkv", false)
+	q.Enqueue("/in/b.mkv", "/proc/b.m4v", "b.mkv", false)
+	q.Enqueue("/in/c.mkv", "/proc/c.m4v", "c.mkv", false)
+	q.Enqueue("/in/d.mkv", "/proc/d.m4v", "d.mkv", false)
+
+	// Top: d jumps the whole queue; the rest keep their relative order.
+	if !q.MoveTop("/in/d.mkv") {
+		t.Fatal("MoveTop(d) reported no move")
+	}
+	// Bottom: a drops behind everyone.
+	if !q.MoveBottom("/in/a.mkv") {
+		t.Fatal("MoveBottom(a) reported no move")
+	}
+	for i, want := range []string{"/in/d.mkv", "/in/b.mkv", "/in/c.mkv", "/in/a.mkv"} {
+		job := jobAt(t, q)
+		if job.SourcePath != want {
+			t.Fatalf("Dequeue #%d = %q, want %q", i, job.SourcePath, want)
+		}
+		q.MarkDone(job.SourcePath)
+	}
+
+	// Boundaries refuse: already first / already last / alone.
+	q.Enqueue("/in/a.mkv", "/proc/a.m4v", "a.mkv", false)
+	q.Enqueue("/in/b.mkv", "/proc/b.m4v", "b.mkv", false)
+	if q.MoveTop("/in/a.mkv") {
+		t.Error("MoveTop on the first job reported a move")
+	}
+	if q.MoveBottom("/in/b.mkv") {
+		t.Error("MoveBottom on the last job reported a move")
+	}
+
+	// A job alone in the queue is already first and last — both
+	// directions refuse. (Built on a fresh queue: MarkDone does not
+	// remove pending entries, by its post-race contract.)
+	q2 := NewQueue()
+	q2.Enqueue("/in/solo.mkv", "/proc/s.m4v", "solo.mkv", false)
+	if q2.MoveTop("/in/solo.mkv") || q2.MoveBottom("/in/solo.mkv") {
+		t.Error("a job alone in the queue moved; it is already first and last")
+	}
+	if q.MoveTop("/in/nope.mkv") {
+		t.Error("MoveTop on an unknown source reported a move")
+	}
+}

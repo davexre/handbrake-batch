@@ -72,7 +72,7 @@ with auth, or firewall rules).
 | `POST /api/pause` / `POST /api/resume` | Queue commands: workers finish in-flight encodes, then start nothing new. Pause is **not** remembered across restarts |
 | `POST /api/cancel` `{"source_path": "…"}` | Stop an in-flight encode: the job is parked with its attempt budget **preserved** (not spent, not reset) and re-armable |
 | `POST /api/hold` `{"source_path": "…"}` | Park a queued job without encoding it — "held by operator". The hold outlasts restarts and **blocks re-arm** (a source change does not release it); only Re-arm does |
-| `POST /api/reorder` `{"source_path": "…", "direction": "up"\|"down"}` | Move a queued job within the FIFO order. The queue encodes oldest-first by default; manual order is forgotten on restart |
+| `POST /api/reorder` `{"source_path": "…", "direction": "up"\|"down"\|"top"\|"bottom"}` | Move a queued job within — or to either end of — the FIFO order. The queue encodes oldest-first by default; manual order is forgotten on restart |
 | `POST /api/rearm` `{"source_path": "…"}` | Re-arm a parked job: fresh encode, fresh budget, failure record cleared — for a held job this is the release |
 | `POST /api/reencode` `{"output_path": "…"}` | Re-encode a completed job: the source must still exist; a fresh encode atomically replaces the existing output |
 

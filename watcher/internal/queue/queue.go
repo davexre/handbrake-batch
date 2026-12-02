@@ -297,6 +297,64 @@ func (q *Queue) moveLocked(sourcePath string, up bool) bool {
 	return true
 }
 
+// MoveTop sends a pending job to the front of the queue (issue #24):
+// its sequence drops below every other pending job's. Reports false
+// when the source is not pending or already encodes first.
+func (q *Queue) MoveTop(sourcePath string) bool {
+	return q.moveToEnd(sourcePath, true)
+}
+
+// MoveBottom sends a pending job to the back of the queue. Reports
+// false when the source is not pending or already encodes last.
+func (q *Queue) MoveBottom(sourcePath string) bool {
+	return q.moveToEnd(sourcePath, false)
+}
+
+// moveToEnd assigns a sequence strictly below the current minimum
+// (top) or above the current maximum (bottom) pending sequence. A job
+// that is already at the requested end refuses, matching MoveUp's and
+// MoveDown's boundary contract; a job alone in the queue is already
+// first and last, so both directions refuse.
+func (q *Queue) moveToEnd(sourcePath string, top bool) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	job, ok := q.ready[sourcePath]
+	if !ok || job.Status != StatusPending {
+		return false
+	}
+	var bound int64
+	found := false
+	for _, cand := range q.ready {
+		if cand.Status != StatusPending || cand == job {
+			continue
+		}
+		if !found {
+			bound = cand.EnqueueSeq
+			found = true
+		} else if top && cand.EnqueueSeq < bound {
+			bound = cand.EnqueueSeq
+		} else if !top && cand.EnqueueSeq > bound {
+			bound = cand.EnqueueSeq
+		}
+	}
+	if !found {
+		return false
+	}
+	if top && job.EnqueueSeq < bound {
+		return false // already first
+	}
+	if !top && job.EnqueueSeq > bound {
+		return false // already last
+	}
+	if top {
+		job.EnqueueSeq = bound - 1
+	} else {
+		job.EnqueueSeq = bound + 1
+	}
+	return true
+}
+
 // MarkHeld parks a PENDING job without spending an attempt — the
 // operator Hold of ADR 0004: "do not encode this until I say." Unlike
 // MarkCancelled it refuses a running job (an in-flight encode is

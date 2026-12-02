@@ -361,7 +361,7 @@ func (s *Server) serveHold(w http.ResponseWriter, r *http.Request) {
 // it goes.
 type reorderBody struct {
 	SourcePath string `json:"source_path"`
-	Direction  string `json:"direction"` // "up" | "down"
+	Direction  string `json:"direction"` // "up" | "down" | "top" | "bottom"
 }
 
 // serveReorder moves a queued job within the FIFO order (ADR 0004).
@@ -378,8 +378,12 @@ func (s *Server) serveReorder(w http.ResponseWriter, r *http.Request) {
 		moved = s.deps.Queue.MoveUp(body.SourcePath)
 	case "down":
 		moved = s.deps.Queue.MoveDown(body.SourcePath)
+	case "top":
+		moved = s.deps.Queue.MoveTop(body.SourcePath)
+	case "bottom":
+		moved = s.deps.Queue.MoveBottom(body.SourcePath)
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "direction must be \"up\" or \"down\""})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "direction must be \"up\", \"down\", \"top\", or \"bottom\""})
 		return
 	}
 	if !moved {

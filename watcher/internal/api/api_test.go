@@ -118,6 +118,12 @@ func TestDashboardPageServedAtRoot(t *testing.T) {
 			t.Errorf("the delegated listener has no %q command button", cmd)
 		}
 	}
+
+	// Command failures must not read as success (issue #23): the
+	// error-flash style has to exist for the failure paths to use.
+	if !strings.Contains(string(page), ".flash.err") {
+		t.Error("the page lost its error-flash style — command failures would read as success")
+	}
 }
 
 func TestQueueFrameJoinsStatusAndProgress(t *testing.T) {
