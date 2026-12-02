@@ -124,6 +124,23 @@ func TestDashboardPageServedAtRoot(t *testing.T) {
 	if !strings.Contains(string(page), ".flash.err") {
 		t.Error("the page lost its error-flash style — command failures would read as success")
 	}
+
+	// Icons are inline SVG, not symbol-font glyphs (issue #26): the
+	// double-triangle codepoints rendered as unrelated objects on
+	// boxes without the right font.
+	if !strings.Contains(string(page), "<svg") {
+		t.Error("the page lost its inline SVG icons")
+	}
+	if strings.Contains(string(page), "&#9971") || strings.Contains(string(page), "&#9972") {
+		t.Error("the page still references the double-arrow Unicode entities that rendered as other objects")
+	}
+
+	// Press-aware rendering (issue #27): the per-second DOM rebuild
+	// swallowed mid-click presses — clicks dispatched on the common
+	// ancestor and no command fired at all.
+	if !strings.Contains(string(page), "deferredFrame") || !strings.Contains(string(page), "setHTML") {
+		t.Error("the page lost its press-aware, diff-skipped rendering")
+	}
 }
 
 func TestQueueFrameJoinsStatusAndProgress(t *testing.T) {
@@ -183,6 +200,18 @@ func TestQueueFrameListsAwaitingSources(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A file whose last change predates the window is already eligible
+	// (issue #25): it does not pass through the section — not at
+	// startup, not ever. Its mtime settled the window long ago.
+	aged := filepath.Join(input, "aged.mkv")
+	if err := os.WriteFile(aged, []byte("media"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(aged, old, old); err != nil {
+		t.Fatal(err)
+	}
+
 	// Discovery: the poller's stability clock is the awaiting surface
 	// (issue #18) — a newly arrived file shows with its countdown to
 	// eligibility, instead of sitting in a mystery section.
@@ -193,7 +222,7 @@ func TestQueueFrameListsAwaitingSources(t *testing.T) {
 	var f frame
 	getJSON(t, ts.URL+"/api/queue", &f)
 	if f.Counts.Awaiting != 1 || len(f.Awaiting) != 1 || f.Awaiting[0].SourcePath != source {
-		t.Fatalf("frame awaiting = %+v (count %d), want the discovered source", f.Awaiting, f.Counts.Awaiting)
+		t.Fatalf("frame awaiting = %+v (count %d), want only the fresh source", f.Awaiting, f.Counts.Awaiting)
 	}
 	if f.Awaiting[0].EligibleInSec < 0 || f.Awaiting[0].EligibleInSec > 3 {
 		t.Errorf("eligible_in_sec = %d, want inside the 3s window", f.Awaiting[0].EligibleInSec)
