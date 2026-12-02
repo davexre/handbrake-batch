@@ -80,8 +80,10 @@ Command semantics follow `GLOSSARY.md`. A source inside its stability
 window shows as **awaiting stability** — *still changing; will encode
 once stable* — whether it is newly arrived and copying into the input
 tree or changed since its last encode (e.g. a Sonarr quality upgrade,
-possibly mid-encode); it is deliberately not counted as queued. Three
-restart notes: a cancelled job's *remaining*
+possibly mid-encode); it is deliberately not counted as queued. A file
+whose last change (its mtime) already predates the window is eligible
+immediately — at startup, completed files never pass through the
+section. Three restart notes: a cancelled job's *remaining*
 budget is restored like any other failure state (ADR 0002) — an unspent
 budget resumes retrying after a restart, a spent one stays parked; a
 **held** job is the one exception (ADR 0004) — it restores as parked

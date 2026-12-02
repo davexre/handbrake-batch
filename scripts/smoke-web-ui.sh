@@ -186,6 +186,10 @@ echo "== run 2: restart skips and counts =="
 kill -TERM $WPID; wait $WPID 2>/dev/null || true
 run_watcher "$TMP/run2.log"
 wait_for 'frame | grep -q "\"skipped\":3" && echo yes || echo no' "startup scan to skip all three completed files"
+# The startup scan must not park completed files in the section
+# (issue #25): their own mtime already settled the window, so nothing
+# awaits and nothing floods.
+wait_for 'frame | grep -q "\"awaiting\":\[\]" && echo yes || echo no' "the awaiting section empty after the startup scan"
 COUNT4=$(invocations)
 [ "$COUNT4" = "$COUNT3" ] \
   || { echo "FAIL: restart re-encoded ($COUNT3 -> $COUNT4)"; exit 1; }

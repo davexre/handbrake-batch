@@ -116,15 +116,21 @@ func (p *Poller) touchHeartbeat() {
 // eligible for the queue STABILITY_SECONDS after that time; the
 // transition to Queued happens when this poller releases it, so the
 // section and the queue never disagree for long. Includes every
-// unenqueued pending file: mid-copy arrivals, sources changed since
-// their last encode, and files renamed into place (which fire no
-// change mark at all).
+// unenqueued pending file genuinely inside its window: mid-copy
+// arrivals, sources changed since their last encode, and files renamed
+// into place (which fire no change mark at all). Entries whose window
+// already elapsed are excluded (issue #25): the flush's reporting lag
+// is not a stability state, and at startup a long-unchanged file whose
+// mtime predates the window is already eligible — completed files
+// never pass through the section.
 func (p *Poller) Awaiting() map[string]time.Time {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	now := time.Now()
+	window := time.Duration(p.stabilitySeconds) * time.Second
 	out := make(map[string]time.Time, len(p.pending))
 	for path, pf := range p.pending {
-		if !pf.enqueued {
+		if !pf.enqueued && now.Sub(pf.stableAt) < window {
 			out[path] = pf.stableAt
 		}
 	}
@@ -288,11 +294,23 @@ func (p *Poller) track(path string, size int64, modTime time.Time) (changed bool
 
 	existing, ok := p.pending[path]
 	if !ok {
+		// First observation adopts the file's own stability record:
+		// its mtime is when it last changed (issue #25). A file that
+		// has been sitting unchanged for days is already stable —
+		// stamping a fresh window on it made startup park the whole
+		// library in the awaiting section and delayed the first report
+		// by a phantom window. Zero or future mtimes (broken metadata)
+		// fall back to now: the clock must never start in the future
+		// and must not predate observation by accident.
+		stableAt := modTime
+		if stableAt.IsZero() || stableAt.After(time.Now()) {
+			stableAt = time.Now()
+		}
 		p.pending[path] = &pendingFile{
 			path:     path,
 			lastSize: size,
 			lastMod:  modTime,
-			stableAt: time.Now(),
+			stableAt: stableAt,
 			enqueued: false,
 		}
 		return false
