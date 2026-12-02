@@ -34,6 +34,7 @@ import (
 	"handbrake-batch/watcher/internal/discovery"
 	"handbrake-batch/watcher/internal/inflight"
 	"handbrake-batch/watcher/internal/journal"
+	"handbrake-batch/watcher/internal/poller"
 	"handbrake-batch/watcher/internal/queue"
 	"handbrake-batch/watcher/internal/state"
 )
@@ -46,6 +47,8 @@ type Deps struct {
 	Journal       *journal.Journal
 	Inflight      *inflight.Tracker
 	Planner       *discovery.Planner
+	Poller        *poller.Poller
+	StabilitySec  int
 	InputDir      string
 	OutputDir     string
 	ProcessingDir string
@@ -119,11 +122,13 @@ type counts struct {
 // will enter the queue and encode once it stops changing — a first-time
 // copy still growing into the input tree lands here exactly like a
 // changed source (issue #17: the mechanism is uniform; the old name
-// "re-arming" told only the changed half). The planner owns the change
-// marks (PendingRearms); this view exists so the watcher's "will
-// process once stable" promise has a surface beyond the console log.
+// "re-arming" told only the changed half). The poller owns the
+// stability clock, so the entry carries the countdown (issue #18): the
+// state used to be accurate but illegible — a file sat "still changing"
+// for the whole window with no hint of when it would move.
 type awaitingView struct {
-	SourcePath string `json:"source_path"`
+	SourcePath    string `json:"source_path"`
+	EligibleInSec int    `json:"eligible_in_sec"` // seconds until the stability window elapses; 0 = due now
 }
 
 // runView is one in-flight encode: the queue's running status joined
@@ -156,9 +161,20 @@ func (s *Server) frame() frame {
 		Parked:   []jobView{},
 	}
 
-	for _, source := range s.deps.Planner.PendingRearms() {
-		f.Awaiting = append(f.Awaiting, awaitingView{SourcePath: source})
+	// Sources awaiting stability, with the poller's countdown: the
+	// stability clock is owned by the poller, so the read surface is
+	// too (issue #18). Every unenqueued pending file shows — mid-copy
+	// arrivals, changed sources, and files renamed into place (which
+	// fire no change mark at all).
+	now := time.Now()
+	for source, stableAt := range s.deps.Poller.Awaiting() {
+		remaining := s.deps.StabilitySec - int(now.Sub(stableAt).Seconds())
+		if remaining < 0 {
+			remaining = 0
+		}
+		f.Awaiting = append(f.Awaiting, awaitingView{SourcePath: source, EligibleInSec: remaining})
 	}
+	sort.Slice(f.Awaiting, func(i, j int) bool { return f.Awaiting[i].SourcePath < f.Awaiting[j].SourcePath })
 
 	// Queued renders in dequeue order — FIFO by age with manual moves
 	// applied (ADR 0004) — so the page's up/down buttons operate on
@@ -201,8 +217,7 @@ func (s *Server) frame() frame {
 	f.Counts.Parked = len(f.Parked)
 	sort.Slice(f.Running, func(i, j int) bool { return f.Running[i].SourcePath < f.Running[j].SourcePath })
 	sort.Slice(f.Parked, func(i, j int) bool { return f.Parked[i].SourcePath < f.Parked[j].SourcePath })
-	// Awaiting comes pre-sorted from the planner; queued was built in
-	// seq order above.
+	// Awaiting was sorted above; queued was built in seq order.
 	return f
 }
 
