@@ -128,7 +128,9 @@ post /api/pause '{}' | grep -q '"status":"paused"' \
   || { echo "FAIL: pause command"; exit 1; }
 frame | grep -q '"paused":true' || { echo "FAIL: pause not visible in frame"; exit 1; }
 printf 'media-bytes-v1' > "$IN/movie.mkv"
-wait_for 'frame | grep -q "movie.mkv" && frame | grep -q "\"running\":\[\]" && echo yes || echo no' \
+# The poller-driven view shows a dropped file the moment it lands
+# (awaiting), so the wait pins QUEUED — the thing this phase asserts.
+wait_for 'frame | grep -q "movie.mkv" && frame | grep -q "\"queued\":1" && frame | grep -q "\"running\":\[\]" && echo yes || echo no' \
   "movie.mkv queued but not running while paused"
 
 echo "== resume: the file encodes and publishes =="
@@ -171,7 +173,7 @@ wait_for 'frame | grep -q "mid.mkv" && frame | grep -q "\"progress\"" && echo ye
 # the soak found the file used to vanish from the dashboard for the
 # whole window.
 printf 'mid-v2-longer-higher-quality-rip' > "$IN/mid.mkv"
-wait_for 'frame | grep -Eq "\"awaiting\":\[[^]]*mid\.mkv" && echo yes || echo no' "the changed source to show as awaiting stability"
+wait_for 'frame | grep -Eq "\"awaiting\":\[[^]]*mid\.mkv" && frame | grep -q "eligible_in_sec" && echo yes || echo no' "the changed source to show as awaiting stability with its countdown"
 [ -f "$OUT/mid.m4v.failed" ] \
   && { echo "FAIL: source-change cancel wrote a sidecar (it is not a failure)"; exit 1; }
 wait_for '[ -e "$OUT/mid.m4v" ] && echo yes || echo no' "mid.m4v re-encoded once stable"
@@ -267,7 +269,7 @@ LINE_B=$(grep -n 'o-b\.mkv' "$HBLOG" | head -1 | cut -d: -f1)
 echo "== run 3: a held job restores parked across a restart =="
 post /api/pause '{}' > /dev/null
 printf 'hold-r' > "$IN/hold-r.mkv"
-wait_for 'frame | grep -q "hold-r.mkv" && echo yes || echo no' "hold-r queued while paused"
+wait_for 'frame | grep -q "hold-r.mkv" && frame | grep -q "\"queued\":1" && echo yes || echo no' "hold-r queued while paused"
 HR="$(frame | tr ',' '\n' | sed -n 's/.*"source_path":"\([^"]*hold-r\.mkv\)".*/\1/p' | head -1)"
 [ -n "$HR" ] || { echo "FAIL: could not read hold-r path from frame"; exit 1; }
 post /api/hold "{\"source_path\":\"$HR\"}" | grep -q '"status":"held"' \

@@ -345,43 +345,6 @@ func TestSkipCountCountsBothSkipBranches(t *testing.T) {
 	}
 }
 
-func TestPendingRearmsShowsTheConsoleOnlyPromise(t *testing.T) {
-	// A changed source (the mid-encode Sonarr-upgrade case) holds a
-	// re-arm mark until its next stable report — the state the
-	// dashboard must show between the cancel and the re-enqueue.
-	f := newFixture(t)
-	f.p.OnChange(f.source)
-
-	got := f.p.PendingRearms()
-	if len(got) != 1 || got[0] != f.source {
-		t.Fatalf("PendingRearms = %v, want [%s]", got, f.source)
-	}
-
-	// The next stable report consumes the mark (fresh-enqueues here,
-	// no journal or output yet).
-	f.p.OnStable(f.source)
-	if got = f.p.PendingRearms(); len(got) != 0 {
-		t.Fatalf("PendingRearms after the stable report = %v, want empty", got)
-	}
-
-	// A mark whose source vanished is consumed, not listed forever —
-	// nothing will ever report it stable again, and a recreated file
-	// re-marks itself through the poller's change event.
-	f.p.OnChange(f.source)
-	if err := os.Remove(f.source); err != nil {
-		t.Fatal(err)
-	}
-	if got = f.p.PendingRearms(); len(got) != 0 {
-		t.Fatalf("PendingRearms with a vanished source = %v, want empty", got)
-	}
-	if got = f.p.PendingRearms(); len(got) != 0 {
-		t.Fatalf("vanished mark resurrected on a later read: %v", got)
-	}
-	if f3 := newFixture(t); len(f3.p.PendingRearms()) != 0 {
-		t.Fatalf("a fresh planner lists re-arms: %v", f3.p.PendingRearms())
-	}
-}
-
 // holdFixture stamps a held sidecar for the fixture's source.
 func (f *fixture) holdFixture(t *testing.T) {
 	t.Helper()

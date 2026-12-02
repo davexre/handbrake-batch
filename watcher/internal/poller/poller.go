@@ -110,6 +110,27 @@ func (p *Poller) touchHeartbeat() {
 	}
 }
 
+// Awaiting returns the sources currently inside their stability
+// window, with the time their size+mtime last changed — the clock the
+// dashboard counts down to the second (issue #18). A source becomes
+// eligible for the queue STABILITY_SECONDS after that time; the
+// transition to Queued happens when this poller releases it, so the
+// section and the queue never disagree for long. Includes every
+// unenqueued pending file: mid-copy arrivals, sources changed since
+// their last encode, and files renamed into place (which fire no
+// change mark at all).
+func (p *Poller) Awaiting() map[string]time.Time {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make(map[string]time.Time, len(p.pending))
+	for path, pf := range p.pending {
+		if !pf.enqueued {
+			out[path] = pf.stableAt
+		}
+	}
+	return out
+}
+
 // ScanExisting walks inputDir and enqueues all existing media files as
 // candidates. The caller's onCandidate function is invoked for each file
 // that passes the ignore filter.

@@ -16,13 +16,14 @@ import (
 	"handbrake-batch/watcher/internal/discovery"
 	"handbrake-batch/watcher/internal/inflight"
 	"handbrake-batch/watcher/internal/journal"
+	"handbrake-batch/watcher/internal/poller"
 	"handbrake-batch/watcher/internal/queue"
 	"handbrake-batch/watcher/internal/state"
 )
 
 // newServer wires a Server over temp trees and starts it serving. The
 // returned pieces are the owning objects the handlers compose.
-func newServer(t *testing.T) (*httptest.Server, *queue.Queue, *inflight.Tracker, *journal.Journal, string, string, *discovery.Planner) {
+func newServer(t *testing.T) (*httptest.Server, *queue.Queue, *inflight.Tracker, *journal.Journal, string, string, *discovery.Planner, *poller.Poller) {
 	t.Helper()
 	input, output := t.TempDir(), t.TempDir()
 	processing := filepath.Join(output, ".processing")
@@ -33,22 +34,26 @@ func newServer(t *testing.T) (*httptest.Server, *queue.Queue, *inflight.Tracker,
 	}
 	q := queue.NewQueue()
 	tr := inflight.New()
-	// No poller runs in these tests, so the planner only supplies the
-	// skip counter and the awaiting-stability list.
+	// No poller loop runs in these tests; the planner supplies the
+	// skip counter and the poller supplies the awaiting-stability list
+	// (seeded via ScanExisting where a test needs it).
 	planner := discovery.New(input, output, processing, 3, jrnl, q)
+	pllr := poller.New(input, 3, nil, nil)
 
 	s := New(Deps{
 		Queue:         q,
 		Journal:       jrnl,
 		Inflight:      tr,
 		Planner:       planner,
+		Poller:        pllr,
+		StabilitySec:  3,
 		InputDir:      input,
 		OutputDir:     output,
 		ProcessingDir: processing,
 	})
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
-	return ts, q, tr, jrnl, input, output, planner
+	return ts, q, tr, jrnl, input, output, planner, pllr
 }
 
 // getJSON fetches path and decodes the response body into v.
@@ -82,7 +87,7 @@ func postJSON(t *testing.T, url, body string, v any) *http.Response {
 }
 
 func TestDashboardPageServedAtRoot(t *testing.T) {
-	ts, _, _, _, _, _, _ := newServer(t)
+	ts, _, _, _, _, _, _, _ := newServer(t)
 
 	resp, err := http.Get(ts.URL + "/")
 	if err != nil {
@@ -116,7 +121,7 @@ func TestDashboardPageServedAtRoot(t *testing.T) {
 }
 
 func TestQueueFrameJoinsStatusAndProgress(t *testing.T) {
-	ts, q, tr, _, input, output, _ := newServer(t)
+	ts, q, tr, _, input, output, _, _ := newServer(t)
 
 	source := filepath.Join(input, "movie.mkv")
 	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
@@ -166,43 +171,36 @@ func TestQueueFrameJoinsStatusAndProgress(t *testing.T) {
 }
 
 func TestQueueFrameListsAwaitingSources(t *testing.T) {
-	ts, _, _, _, input, _, planner := newServer(t)
+	ts, _, _, _, input, _, _, pllr := newServer(t)
 	source := filepath.Join(input, "movie.mkv")
 	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	// A change observed on disk (the mid-encode Sonarr-upgrade case):
-	// the mark exists until the file's next stable report. The same
-	// marks fire for a first-time copy still growing (issue #17), which
-	// is why the surface is named "awaiting stability".
-	planner.OnChange(source)
+	// Discovery: the poller's stability clock is the awaiting surface
+	// (issue #18) — a newly arrived file shows with its countdown to
+	// eligibility, instead of sitting in a mystery section.
+	if err := pllr.ScanExisting(nil); err != nil {
+		t.Fatalf("ScanExisting: %v", err)
+	}
 
 	var f frame
 	getJSON(t, ts.URL+"/api/queue", &f)
 	if f.Counts.Awaiting != 1 || len(f.Awaiting) != 1 || f.Awaiting[0].SourcePath != source {
-		t.Fatalf("frame awaiting = %+v (count %d), want the changed source", f.Awaiting, f.Counts.Awaiting)
+		t.Fatalf("frame awaiting = %+v (count %d), want the discovered source", f.Awaiting, f.Counts.Awaiting)
+	}
+	if f.Awaiting[0].EligibleInSec < 0 || f.Awaiting[0].EligibleInSec > 3 {
+		t.Errorf("eligible_in_sec = %d, want inside the 3s window", f.Awaiting[0].EligibleInSec)
 	}
 	// Deliberately not counted as queued: the stability window exists
 	// precisely because the file is not ready to encode.
 	if f.Counts.Queued != 0 {
 		t.Errorf("counts.Queued = %d, want 0 — an awaiting source is not queued", f.Counts.Queued)
 	}
-
-	// The next stable report consumes the mark and enqueues the job:
-	// the file moves from awaiting stability to queued.
-	planner.OnStable(source)
-	getJSON(t, ts.URL+"/api/queue", &f)
-	if f.Counts.Awaiting != 0 {
-		t.Fatalf("awaiting survived the stable report: %+v", f.Awaiting)
-	}
-	if f.Counts.Queued != 1 {
-		t.Errorf("counts.Queued = %d after the stable report, want the re-armed job", f.Counts.Queued)
-	}
 }
 
 func TestPauseResumeCommandsGateDequeue(t *testing.T) {
-	ts, q, _, _, input, output, _ := newServer(t)
+	ts, q, _, _, input, output, _, _ := newServer(t)
 
 	q.Enqueue(filepath.Join(input, "movie.mkv"), filepath.Join(output, ".processing", "movie.m4v"), "movie.mkv", false)
 
@@ -236,7 +234,7 @@ func TestPauseResumeCommandsGateDequeue(t *testing.T) {
 }
 
 func TestProgressStreamEmitsFramesAndEndsOnDisconnect(t *testing.T) {
-	ts, _, _, _, _, _, _ := newServer(t)
+	ts, _, _, _, _, _, _, _ := newServer(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -289,7 +287,7 @@ func TestProgressStreamEmitsFramesAndEndsOnDisconnect(t *testing.T) {
 }
 
 func TestCancelCommandSignalsOperatorStop(t *testing.T) {
-	ts, _, tr, _, input, _, _ := newServer(t)
+	ts, _, tr, _, input, _, _, _ := newServer(t)
 	source := filepath.Join(input, "movie.mkv")
 
 	_, cancel := context.WithCancel(context.Background())
@@ -322,7 +320,7 @@ func TestCancelCommandSignalsOperatorStop(t *testing.T) {
 }
 
 func TestRearmCommandUnparksAndClearsSidecar(t *testing.T) {
-	ts, q, _, _, input, output, _ := newServer(t)
+	ts, q, _, _, input, output, _, _ := newServer(t)
 	source := filepath.Join(input, "movie.mkv")
 	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
 		t.Fatal(err)
@@ -352,7 +350,7 @@ func TestRearmCommandUnparksAndClearsSidecar(t *testing.T) {
 }
 
 func TestReencodeCommand(t *testing.T) {
-	ts, q, tr, jrnl, input, output, _ := newServer(t)
+	ts, q, tr, jrnl, input, output, _, _ := newServer(t)
 	source := filepath.Join(input, "movie.mkv")
 	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
 		t.Fatal(err)
@@ -422,7 +420,7 @@ func TestReencodeCommand(t *testing.T) {
 }
 
 func TestHistoryEndpointReturnsNewestWithAverage(t *testing.T) {
-	ts, _, _, jrnl, input, output, _ := newServer(t)
+	ts, _, _, jrnl, input, output, _, _ := newServer(t)
 
 	appendRec := func(name string, dur int64) {
 		if err := jrnl.Append(journal.Record{
@@ -470,7 +468,7 @@ func TestHistoryEndpointReturnsNewestWithAverage(t *testing.T) {
 }
 
 func TestMethodGuardsRejectWrongVerbs(t *testing.T) {
-	ts, _, _, _, _, _, _ := newServer(t)
+	ts, _, _, _, _, _, _, _ := newServer(t)
 
 	for _, path := range []string{"/api/pause", "/api/resume", "/api/cancel", "/api/rearm", "/api/reencode"} {
 		if resp, err := http.Get(ts.URL + path); err != nil || resp.StatusCode != http.StatusMethodNotAllowed {
@@ -483,7 +481,7 @@ func TestMethodGuardsRejectWrongVerbs(t *testing.T) {
 }
 
 func TestHoldCommandParksPendingDurably(t *testing.T) {
-	ts, q, _, _, input, output, _ := newServer(t)
+	ts, q, _, _, input, output, _, _ := newServer(t)
 	source := filepath.Join(input, "movie.mkv")
 	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
 		t.Fatal(err)
@@ -535,7 +533,7 @@ func TestHoldCommandParksPendingDurably(t *testing.T) {
 }
 
 func TestReorderCommandAndFrameOrderMatchesDequeue(t *testing.T) {
-	ts, q, _, _, input, output, _ := newServer(t)
+	ts, q, _, _, input, output, _, _ := newServer(t)
 	processing := filepath.Join(output, ".processing")
 	a, b, c := filepath.Join(input, "a.mkv"), filepath.Join(input, "b.mkv"), filepath.Join(input, "c.mkv")
 	q.Enqueue(a, filepath.Join(processing, "a.m4v"), "a.mkv", false)

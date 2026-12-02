@@ -128,30 +128,6 @@ func main() {
 		go worker(i, q, enc, cfg, workerStop, &wg, tracker, jrnl)
 	}
 
-	// The dashboard and HTTP API (ADR 0003): stdlib net/http composing
-	// the owning packages — queue, journal, tracker, planner. It is an
-	// observer with commands attached, never on the encode path: a
-	// port conflict or a client bug logs and leaves encoding untouched.
-	// There is no auth by decision; the LAN is the trust boundary.
-	apiSrv := &http.Server{
-		Addr: fmt.Sprintf(":%d", cfg.APIPort),
-		Handler: api.New(api.Deps{
-			Queue:         q,
-			Journal:       jrnl,
-			Inflight:      tracker,
-			Planner:       planner,
-			InputDir:      cfg.InputDir,
-			OutputDir:     cfg.OutputDir,
-			ProcessingDir: processingDir,
-		}).Handler(),
-	}
-	go func() {
-		log.Printf("dashboard listening on %s (no auth — LAN-only, ADR 0003)", apiSrv.Addr)
-		if err := apiSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Printf("warning: dashboard server exited, encoding continues: %v", err)
-		}
-	}()
-
 	heartbeatPath := filepath.Join(cfg.OutputDir, ".heartbeat")
 	// The heartbeat is refreshed by the poller's polling loop each iteration
 	// (see poller.Run), so its freshness proves the discovery pipeline is
@@ -164,8 +140,38 @@ func main() {
 
 	// Run the poller. It reports each stable file to the planner, which
 	// owns the durable-state decision (skip, restore, re-arm, or enqueue
-	// into the shared queue for the worker pool).
+	// into the shared queue for the worker pool). Its stability clock is
+	// also the dashboard's awaiting-stability surface (issue #18): the
+	// poller owns the window, so it owns the countdown.
 	p := poller.New(cfg.InputDir, cfg.StabilitySec, onChange, touchHeartbeat)
+
+	// The dashboard and HTTP API (ADR 0003): stdlib net/http composing
+	// the owning packages — queue, journal, tracker, planner, poller.
+	// It is an observer with commands attached, never on the encode
+	// path: a port conflict or a client bug logs and leaves encoding
+	// untouched. There is no auth by decision; the LAN is the trust
+	// boundary.
+	apiSrv := &http.Server{
+		Addr: fmt.Sprintf(":%d", cfg.APIPort),
+		Handler: api.New(api.Deps{
+			Queue:         q,
+			Journal:       jrnl,
+			Inflight:      tracker,
+			Planner:       planner,
+			Poller:        p,
+			StabilitySec:  cfg.StabilitySec,
+			InputDir:      cfg.InputDir,
+			OutputDir:     cfg.OutputDir,
+			ProcessingDir: processingDir,
+		}).Handler(),
+	}
+	go func() {
+		log.Printf("dashboard listening on %s (no auth — LAN-only, ADR 0003)", apiSrv.Addr)
+		if err := apiSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("warning: dashboard server exited, encoding continues: %v", err)
+		}
+	}()
+
 	pollerDone := make(chan error, 1)
 	go func() {
 		pollerDone <- p.Run(ctx, planner.OnStable, cfg.PollInterval)

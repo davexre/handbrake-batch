@@ -192,11 +192,12 @@ function render(f) {
   // A discovered source inside its stability window — a first-time
   // copy still growing into the input tree, or a changed source (e.g.
   // a Sonarr upgrade, possibly mid-encode) — sits here until it stops
-  // changing (issue #17).
+  // changing (issues #17, #18). The countdown comes from the poller's
+  // stability clock, so the state is legible instead of mysterious.
   $("awaiting").innerHTML = f.awaiting.length ? f.awaiting.map(j => `
     <div class="card"><div class="row">
       <span class="name">${esc(base(j.source_path))}</span>
-      <span class="meta">still changing; will encode once stable</span>
+      <span class="meta">${j.eligible_in_sec > 0 ? "eligible in ~" + j.eligible_in_sec + "s" : "eligible now"}</span>
     </div></div>`).join("") : '<div class="empty">nothing awaiting stability</div>';
 
   $("queued").innerHTML = f.queued.length ? f.queued.map((j, i, all) => `
