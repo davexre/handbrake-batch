@@ -80,6 +80,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/reencode", s.serveReencode)
 	mux.HandleFunc("POST /api/hold", s.serveHold)
 	mux.HandleFunc("POST /api/reorder", s.serveReorder)
+	mux.HandleFunc("POST /api/forget", s.serveForget)
 	return mux
 }
 
@@ -483,6 +484,62 @@ func (s *Server) serveReencode(w http.ResponseWriter, r *http.Request) {
 	s.deps.Queue.Enqueue(rec.SourcePath, processing, rel, true)
 	log.Printf("re-encode by operator command: file=%s output=%s", rec.SourcePath, body.OutputPath)
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "queued", "source_path": rec.SourcePath})
+}
+
+// serveForget removes a queued or parked job whose output already
+// exists (issue #28): the pending cycle is dropped because the
+// existing output STANDS as the completion for the source's current
+// state. The sidecar dies with the cycle — a held job must not
+// resurrect as parked after a restart — and when the journal does not
+// already vouch the current source fingerprint, an inferred-style
+// entry records it, so the skip oracle keeps the job gone across
+// restarts and rescans until the source changes again. An unchanged
+// source gets no new entry: the oracle already skips it, and
+// re-appending would downgrade a witnessed record to inferred.
+// Nothing is deleted from disk.
+func (s *Server) serveForget(w http.ResponseWriter, r *http.Request) {
+	var body sourcePathBody
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	rel := discovery.RelativePath(s.deps.InputDir, body.SourcePath)
+	final := discovery.FinalOutputPath(s.deps.OutputDir, rel)
+
+	// Scope: previously-encoded jobs only — the published output is
+	// the end-state this command banks on. A never-encoded file still
+	// needs its encode; "forgetting" it would just hide it.
+	if _, err := os.Stat(final); err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": "no published output — Forget is for already-encoded files",
+		})
+		return
+	}
+	if !s.deps.Queue.Remove(body.SourcePath) {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": "not a queued or parked job — running encodes take Cancel",
+		})
+		return
+	}
+	if err := state.Remove(state.SidecarPath(final)); err != nil {
+		log.Printf("warning: clearing sidecar on forget failed: file=%s err=%v", body.SourcePath, err)
+	}
+	if info, err := os.Stat(body.SourcePath); err == nil {
+		if rec, ok := s.deps.Journal.Get(final); !ok || !rec.Matches(body.SourcePath, info.Size(), info.ModTime()) {
+			if err := s.deps.Journal.Append(journal.Record{
+				SourcePath:    body.SourcePath,
+				OutputPath:    final,
+				SourceSize:    info.Size(),
+				SourceModTime: info.ModTime(),
+				Witnessed:     false, // inferred-style: the output stands; this watcher did not produce it for this source state
+			}); err != nil {
+				log.Printf("warning: journaling forget failed: file=%s err=%v", body.SourcePath, err)
+			}
+		}
+	} else {
+		log.Printf("warning: forgot a job whose source vanished: file=%s err=%v", body.SourcePath, err)
+	}
+	log.Printf("forget by operator command: file=%s output=%s", body.SourcePath, final)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "forgotten"})
 }
 
 // --- Plumbing ---

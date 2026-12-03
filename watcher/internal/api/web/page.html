@@ -204,6 +204,7 @@ document.addEventListener("click", (ev) => {
     case "cancel":   post("/api/cancel", {source_path: path}); break;
     case "hold":     post("/api/hold", {source_path: path}); break;
     case "rearm":    post("/api/rearm", {source_path: path}); break;
+    case "forget":   post("/api/forget", {source_path: path}); break;
     case "reencode": post("/api/reencode", {output_path: path}); break;
     case "reorder":  post("/api/reorder", {source_path: path, direction: btn.dataset.dir}); break;
   }
@@ -256,6 +257,7 @@ function render(f) {
       <button ${i === all.length - 1 ? "disabled" : ""} title="Encode later" data-cmd="reorder" data-path="${esc(j.source_path)}" data-dir="down">${icoDown}</button>
       <button ${i === all.length - 1 ? "disabled" : ""} title="Encode last" data-cmd="reorder" data-path="${esc(j.source_path)}" data-dir="bottom">${icoBottom}</button>
       <button data-cmd="hold" data-path="${esc(j.source_path)}">Hold</button>
+      <button title="Drop the cycle; keep the existing output" data-cmd="forget" data-path="${esc(j.source_path)}">Forget</button>
     </div></li>`).join("") : '<li class="empty">queue is empty</li>');
 
   setHTML($("parked"), f.parked.length ? f.parked.map(j => `
@@ -264,6 +266,7 @@ function render(f) {
       <span class="meta">parked after ${j.attempts} attempt${j.attempts === 1 ? "" : "s"}</span>
       <span class="spacer"></span>
       <button data-cmd="rearm" data-path="${esc(j.source_path)}">Re-arm</button>
+      <button title="Drop the cycle; keep the existing output" data-cmd="forget" data-path="${esc(j.source_path)}">Forget</button>
     </div>${j.last_error ? `<div class="err">${esc(j.last_error)}</div>` : ""}</li>`).join("")
     : '<li class="empty">nothing parked</li>');
 }
