@@ -356,6 +356,30 @@ scripts/smoke-web-ui.sh
 
 No `Makefile` in v1 — `docker compose` is the primary interface.
 
+## Releasing
+
+A release is a **gated, annotated semver tag** on `main`, plus a
+generated changelog section — the process an operator runs, not CI
+(Docker Hub publishing is tracked separately and consumes the tag):
+
+```bash
+scripts/release.sh v1.0.0        # gate, changelog, tag; prints push reminder
+scripts/release.sh v1.0.0 --push # same, then pushes main and the tag
+```
+
+The gate: a clean tree on `main`, `go vet` + `go test -race`, and both
+process-level smokes — your soak is the workstream gate; the suite is
+the release gate. The changelog section is generated from the commit
+subjects and bodies since the previous tag (`CHANGELOG.md`, committed
+riding the tag): the repo writes commit bodies as rationale, so the
+changelog maintains itself. Sections are generated — never hand-edited.
+
+**Versioning policy:** fixes → patch, features → minor, behavior-contract
+changes → major; you pick the number each time. **Two identities, tied
+per release:** the tag is what users report; the `buildVersion`
+date-string in the startup log is what a soak pinpoints (`build=…`), and
+each changelog section records the build string it shipped.
+
 ## Roadmap
 
 Future work is parked in GitHub Issues, labeled
