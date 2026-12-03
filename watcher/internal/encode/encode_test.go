@@ -207,7 +207,7 @@ func TestEncodeDryRunSkipsWithoutExecuting(t *testing.T) {
 
 func TestBuildArgsMatchesHbbatchConstruction(t *testing.T) {
 	enc := NewEncoder("/usr/local/bin/HandBrakeCLI", "/usr/bin/ffprobe",
-		"/config/preset.json", "ReBurn for HB (linux) 1.x v1.0", false)
+		"/config/preset.json", "handbrake-batch default", false)
 
 	forced := &selection.Decision{
 		Audio:    selection.AudioDecision{Track: 2, Reason: selection.ReasonEnglishAudio},
@@ -216,7 +216,7 @@ func TestBuildArgsMatchesHbbatchConstruction(t *testing.T) {
 	got := enc.buildArgs(forced, "/input/Show/S01E01.mkv", "/output/.processing/Show/S01E01.m4v")
 	want := []string{
 		"--preset-import-file", "/config/preset.json",
-		"--preset", "ReBurn for HB (linux) 1.x v1.0",
+		"--preset", "handbrake-batch default",
 		"--audio", "2,2",
 		"--subtitle", "3",
 		"--subtitle-burned", "1",
@@ -234,7 +234,7 @@ func TestBuildArgsMatchesHbbatchConstruction(t *testing.T) {
 	got = enc.buildArgs(scan, "/in.mkv", "/out.m4v")
 	want = []string{
 		"--preset-import-file", "/config/preset.json",
-		"--preset", "ReBurn for HB (linux) 1.x v1.0",
+		"--preset", "handbrake-batch default",
 		"--audio", "1,1",
 		"--subtitle", "scan",
 		"--subtitle-burned", "1",
