@@ -12,7 +12,7 @@ before planning anything — it is the status source of truth.
 | 3 | Web UI / HTTP API — queue dashboard + basic metrics | [ADR 0003](adr/0003-dashboard-and-http-api.md) | #14 | Merged 2026-12-01 |
 | 4 | Queue control — Hold a queued job + manual ordering over a FIFO base (issues #9, #10) | [ADR 0004](adr/0004-queue-control.md) | #29 | Merged 2026-12-03 |
 | 5 | Release process — gated tags, generated changelog (issue #20) | [ADR 0005](adr/0005-release-process.md) | #29 | Merged 2026-12-03 |
-| 6 | Default preset — our own file, ReBurn's parameters (issue #21) | [ADR 0006](adr/0006-default-preset.md) | — | Implementation complete on branch `default-preset`; awaiting operator soak, then merge |
+| 6 | Default preset — our own file, ReBurn's parameters (issue #21) | [ADR 0006](adr/0006-default-preset.md) | — | Soak confirmed by the operator (2026-12-03); awaiting merge |
 
 Unsequenced future-work ideas live in GitHub Issues, labeled
 [`parking-lot`](https://github.com/davexre/handbrake-batch/issues?q=is%3Aissue+is%3Aopen+label%3Aparking-lot)
