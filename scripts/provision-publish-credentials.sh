@@ -207,23 +207,29 @@ banner "Docker Hub publish credentials"
 stage "Docker Hub: personal access token"
 say "The publish workflow (ADR 0007) pushes davexre/handbrake-batch on"
 say "release tags. It authenticates with a personal access token."
-open_url "https://hub.docker.com/settings/personal-access-tokens"
+ask DOCKERHUB_USERNAME "Docker Hub username:"
+open_url "https://app.docker.com/accounts/${DOCKERHUB_USERNAME}/settings/personal-access-tokens"
 step "Click 'Generate new token'."
 step "Description: handbrake-batch publish. Permissions: Read & Write."
 step "Generate, then copy the token (shown once)."
 note "Save it in your password manager too — the server login in stage 3"
 note "needs the same value, and this wizard does not store it anywhere."
-ask DOCKERHUB_USERNAME "Docker Hub username:"
 ask_secret DOCKERHUB_TOKEN "Paste the access token:"
-say "Verifying the token against the Hub API before anything is saved..."
+say "Verifying the token at the registry auth service (auth.docker.io) —"
+say "the exact endpoint docker login and docker push authenticate through."
+# NOTE: do NOT verify via the Hub REST API (hub.docker.com/v2/user/):
+# personal access tokens 401 there even when the registry accepts them
+# (the operator proved it — docker login worked, /v2/user/ rejected).
+# auth.docker.io is the authoritative verifier for registry credentials.
 until curl -fsS -u "$DOCKERHUB_USERNAME:$DOCKERHUB_TOKEN" \
-      https://hub.docker.com/v2/user/ >/dev/null 2>&1; do
-  warn "the Hub API rejected that username/token pair."
-  note "Check the token's permissions (Read & Write) and that it was"
-  note "copied whole — then re-paste. Ctrl-C to abort and start over."
+      "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${DOCKERHUB_USERNAME}/handbrake-batch:pull,push" \
+      | grep -q '"token"'; do
+  warn "the registry auth service rejected that username/token pair."
+  note "docker login already proved this token works on your side — if"
+  note "this still fails, the paste was likely incomplete. Ctrl-C to abort."
   ask_secret DOCKERHUB_TOKEN "Paste the access token again:"
 done
-step "Verified: the Hub API accepts the token."
+step "Verified: the registry auth service accepts the token."
 note "The token is deliberately NOT written to any local file — it"
 note "lives in your password manager and, next, in GitHub secrets."
 
