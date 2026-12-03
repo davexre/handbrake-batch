@@ -10,8 +10,8 @@ before planning anything — it is the status source of truth.
 | 1 | Absorb hbbatch into the Go watcher — behavior-preserving port, verified against a bash oracle | [ADR 0001](adr/0001-absorb-hbbatch-into-watcher.md) | #6 | Merged 2026-12-01 |
 | 2 | Durable state — `.failed` sidecars + JSONL completion journal (skip oracle, inferred-completion bootstrap, re-arm fix) | [ADR 0002](adr/0002-sidecars-and-journal-state-model.md) | #7, #8 | Merged 2026-12-01 |
 | 3 | Web UI / HTTP API — queue dashboard + basic metrics | [ADR 0003](adr/0003-dashboard-and-http-api.md) | #14 | Merged 2026-12-01 |
-| 4 | Queue control — Hold a queued job + manual ordering over a FIFO base (issues #9, #10) | [ADR 0004](adr/0004-queue-control.md) | — | Soak in progress on `queue-control`: ordering confirmed by the operator (2026-12-02), soak-fix batch confirmed (2026-12-03); "Finish first release" bugs #18/#22–27 plus #28 (Forget) fixed on this branch; #20/#21 deferred by the operator as enhancements; merge when the operator calls the soak |
-| 5 | Release process — gated tags, generated changelog (issue #20) | [ADR 0005](adr/0005-release-process.md) | — | Implementation complete on branch `release-process` (stacked on `queue-control`); first use is v1.0.0, after workstream 4 merges |
+| 4 | Queue control — Hold a queued job + manual ordering over a FIFO base (issues #9, #10) | [ADR 0004](adr/0004-queue-control.md) | #29 | Merged 2026-12-03 |
+| 5 | Release process — gated tags, generated changelog (issue #20) | [ADR 0005](adr/0005-release-process.md) | #29 | Merged 2026-12-03 |
 
 Unsequenced future-work ideas live in GitHub Issues, labeled
 [`parking-lot`](https://github.com/davexre/handbrake-batch/issues?q=is%3Aissue+is%3Aopen+label%3Aparking-lot)
