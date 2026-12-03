@@ -11,6 +11,7 @@ before planning anything — it is the status source of truth.
 | 2 | Durable state — `.failed` sidecars + JSONL completion journal (skip oracle, inferred-completion bootstrap, re-arm fix) | [ADR 0002](adr/0002-sidecars-and-journal-state-model.md) | #7, #8 | Merged 2026-12-01 |
 | 3 | Web UI / HTTP API — queue dashboard + basic metrics | [ADR 0003](adr/0003-dashboard-and-http-api.md) | #14 | Merged 2026-12-01 |
 | 4 | Queue control — Hold a queued job + manual ordering over a FIFO base (issues #9, #10) | [ADR 0004](adr/0004-queue-control.md) | — | Soak in progress on `queue-control`: ordering confirmed by the operator (2026-12-02), soak-fix batch confirmed (2026-12-03); "Finish first release" bugs #18/#22–27 plus #28 (Forget) fixed on this branch; #20/#21 deferred by the operator as enhancements; merge when the operator calls the soak |
+| 5 | Release process — gated tags, generated changelog (issue #20) | [ADR 0005](adr/0005-release-process.md) | — | Decisions recorded; implementation not started; first use is v1.0.0, after workstream 4 merges |
 
 Unsequenced future-work ideas live in GitHub Issues, labeled
 [`parking-lot`](https://github.com/davexre/handbrake-batch/issues?q=is%3Aissue+is%3Aopen+label%3Aparking-lot)
@@ -41,3 +42,17 @@ existing Re-arm; the queue becomes FIFO by age (Dequeue is map-random
 today); manual ordering ships as up/down buttons over a reorder command;
 order is session-scoped; fresh cycles append at the end. Design notes
 live in the closed issues #9 and #10.
+
+## Workstream 5: decisions
+
+The open questions for the release process (sequenced from issue #20)
+were answered by the operator on 2026-12-03 and are recorded in
+[ADR 0005](adr/0005-release-process.md): a release is a gated tag —
+`scripts/release.sh <version>` refuses anything but a clean `main` and
+runs the full suite (tests + both smokes) before cutting the annotated
+semver tag; the changelog section is generated from commit bodies since
+the last tag, grouped by issue ref; the tag and the `buildVersion`
+date-string stay distinct identities, tied by the changelog; and the
+first release is v1.0.0 from `main` once `queue-control` merges, with
+the semver policy stated in the README. Docker Hub publishing is
+deliberately out of scope — issue #19 consumes this process.
