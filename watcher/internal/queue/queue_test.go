@@ -468,3 +468,35 @@ func TestMoveTopAndMoveBottom(t *testing.T) {
 		t.Error("MoveTop on an unknown source reported a move")
 	}
 }
+
+func TestRemoveDropsPendingAndParkedRefusesRunning(t *testing.T) {
+	q := NewQueue()
+	q.Enqueue("/in/a.mkv", "/proc/a.m4v", "a.mkv", false)
+	if !q.Remove("/in/a.mkv") {
+		t.Fatal("Remove refused a pending job")
+	}
+	if q.Length() != 0 {
+		t.Errorf("Length = %d after Remove, want 0", q.Length())
+	}
+
+	// A held (parked) job is removable too — Forget's whole point.
+	q.Enqueue("/in/a.mkv", "/proc/a.m4v", "a.mkv", false)
+	q.MarkHeld("/in/a.mkv", "held by operator")
+	if !q.Remove("/in/a.mkv") {
+		t.Fatal("Remove refused a parked job")
+	}
+	if q.IsParked("/in/a.mkv") {
+		t.Error("parked job survived Remove")
+	}
+
+	// A running job refuses: an in-flight encode is Cancel's to stop.
+	q.Enqueue("/in/a.mkv", "/proc/a.m4v", "a.mkv", false)
+	q.Enqueue("/in/b.mkv", "/proc/b.m4v", "b.mkv", false)
+	jobAt(t, q) // a.mkv leaves first (FIFO) and runs
+	if q.Remove("/in/a.mkv") {
+		t.Error("Remove accepted a running job")
+	}
+	if q.Remove("/in/nope.mkv") {
+		t.Error("Remove accepted an unknown source")
+	}
+}

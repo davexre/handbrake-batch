@@ -28,6 +28,9 @@
 #                              AND a source upgrade; only Re-arm runs it
 #          order               queued files encode FIFO, and a manual
 #                              reorder is honored by the workers
+#          forget             a held re-encode cycle is dropped and
+#                              stays dropped — no sidecar, no
+#                              resurrection (issue #28)
 #   run 3  held restart        a held job restores as parked, never
 #                              encoding, until re-armed
 #
@@ -293,6 +296,30 @@ LINE_B=$(grep -n 'o-b\.mkv' "$HBLOG" | head -1 | cut -d: -f1)
   || { echo "FAIL: the fake's run log does not name its inputs"; exit 1; }
 [ "$LINE_C" -lt "$LINE_A" ] && [ "$LINE_A" -lt "$LINE_B" ] \
   || { echo "FAIL: encode order was o-c@$LINE_C o-a@$LINE_A o-b@$LINE_B — the reorder was ignored"; exit 1; }
+
+echo "== forget: a held cycle leaves, and stays gone (#28) =="
+# The operator's exact flow: re-encode by command, hold it, then
+# decide the existing output stands. Forget drops the cycle; no
+# invocation, no sidecar, nothing queued or parked.
+post /api/pause '{}' > /dev/null
+RE="$(post /api/reencode "{\"output_path\":\"$FINAL\"}")"
+echo "$RE" | grep -q '"status":"queued"' \
+  || { echo "FAIL: re-encode for the forget phase: $RE"; exit 1; }
+wait_for 'frame | grep -q "\"queued\":1" && echo yes || echo no' "the re-encoded cycle queued while paused"
+FSRC="$(frame | tr ',' '\n' | sed -n 's/.*"source_path":"\([^"]*movie\.mkv\)".*/\1/p' | head -1)"
+[ -n "$FSRC" ] || { echo "FAIL: could not read the movie path from the frame"; exit 1; }
+post /api/hold "{\"source_path\":\"$FSRC\"}" > /dev/null
+wait_for 'frame | grep -q "held by operator" && echo yes || echo no' "the cycle held"
+COUNT_F0=$(invocations)
+RESP="$(post /api/forget "{\"source_path\":\"$FSRC\"}")"
+echo "$RESP" | grep -q '"status":"forgotten"' \
+  || { echo "FAIL: forget: $RESP"; echo "  (SMOKE_KEEP=1 preserves $TMP)"; exit 1; }
+wait_for 'frame | grep -q "\"parked\":0" && frame | grep -q "\"queued\":0" && echo yes || echo no' "the forgotten cycle gone from parked and queued"
+[ -f "$OUT/movie.m4v.failed" ] && { echo "FAIL: forget left the held sidecar"; exit 1; }
+sleep 2
+[ "$(invocations)" = "$COUNT_F0" ] \
+  || { echo "FAIL: the forgotten cycle encoded anyway"; exit 1; }
+post /api/resume '{}' > /dev/null
 
 echo "== run 3: a held job restores parked across a restart =="
 post /api/pause '{}' > /dev/null

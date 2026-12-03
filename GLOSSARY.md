@@ -76,6 +76,10 @@ _Avoid_: abort, kill
 An operator command that parks a queued job without spending an attempt — "do not encode this until I say." It outlasts restarts and blocks re-arm: a source change never releases it, only an explicit Re-arm does.
 _Avoid_: de-queue, skip, cancel (Cancel stops an in-flight encode and re-arms on its own)
 
+**Forget**:
+An operator command that removes a queued or parked job whose output already exists: the pending cycle is dropped, the sidecar cleared, and the existing output journaled as the completion for the source's current state — it will not encode again until the source changes.
+_Avoid_: delete (nothing is removed from disk), skip (Skip is the oracle's own decision)
+
 **Source-change cancel**:
 The automatic stopping of an in-flight encode when its source file changes (e.g. a Sonarr quality upgrade); the file is re-encoded once it re-stabilizes, with attempts reset.
 _Avoid_: upgrade cancel, interrupt

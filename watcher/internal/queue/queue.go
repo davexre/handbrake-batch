@@ -355,6 +355,25 @@ func (q *Queue) moveToEnd(sourcePath string, top bool) bool {
 	return true
 }
 
+// Remove deletes a pending or parked job outright (issue #28: the
+// Forget command — the existing output stands, so this cycle is dead).
+// Running entries refuse: an in-flight encode is Cancel's to stop.
+// Reports whether a job was actually removed.
+func (q *Queue) Remove(sourcePath string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if job, ok := q.ready[sourcePath]; ok && job.Status == StatusPending {
+		delete(q.ready, sourcePath)
+		return true
+	}
+	if _, ok := q.parked[sourcePath]; ok {
+		delete(q.parked, sourcePath)
+		return true
+	}
+	return false
+}
+
 // MarkHeld parks a PENDING job without spending an attempt — the
 // operator Hold of ADR 0004: "do not encode this until I say." Unlike
 // MarkCancelled it refuses a running job (an in-flight encode is

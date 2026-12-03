@@ -74,6 +74,7 @@ with auth, or firewall rules).
 | `POST /api/hold` `{"source_path": "…"}` | Park a queued job without encoding it — "held by operator". The hold outlasts restarts and **blocks re-arm** (a source change does not release it); only Re-arm does |
 | `POST /api/reorder` `{"source_path": "…", "direction": "up"\|"down"\|"top"\|"bottom"}` | Move a queued job within — or to either end of — the FIFO order. The queue encodes oldest-first by default; manual order is forgotten on restart |
 | `POST /api/rearm` `{"source_path": "…"}` | Re-arm a parked job: fresh encode, fresh budget, failure record cleared — for a held job this is the release |
+| `POST /api/forget` `{"source_path": "…"}` | Drop a queued or parked job whose output already exists: the pending cycle is removed (nothing is deleted from disk), and the existing output stands as the completion — it will not encode again until the source changes. A held job leaves no sidecar, so it cannot resurrect after a restart |
 | `POST /api/reencode` `{"output_path": "…"}` | Re-encode a completed job: the source must still exist; a fresh encode atomically replaces the existing output |
 
 Command semantics follow `GLOSSARY.md`. A source inside its stability

@@ -113,7 +113,7 @@ func TestDashboardPageServedAtRoot(t *testing.T) {
 	if strings.Contains(string(page), `onclick="post(`) {
 		t.Error("the page builds command handlers by interpolating paths into inline JS — the issue #16 class")
 	}
-	for _, cmd := range []string{"cancel", "hold", "rearm", "reencode", "reorder"} {
+	for _, cmd := range []string{"cancel", "hold", "rearm", "forget", "reencode", "reorder"} {
 		if !strings.Contains(string(page), `data-cmd="`+cmd+`"`) {
 			t.Errorf("the delegated listener has no %q command button", cmd)
 		}
@@ -639,4 +639,84 @@ func TestReorderCommandAndFrameOrderMatchesDequeue(t *testing.T) {
 	if resp := postJSON(t, ts.URL+"/api/reorder", `{"source_path":"`+filepath.Join(input, "nope.mkv")+`","direction":"up"}`, &status); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("reorder of unknown = %d, want 404", resp.StatusCode)
 	}
+}
+
+func TestForgetCommand(t *testing.T) {
+	ts, q, _, jrnl, input, output, _, _ := newServer(t)
+	source := filepath.Join(input, "movie.mkv")
+	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	final := discovery.FinalOutputPath(output, "movie.mkv")
+	// The published output — the end-state Forget banks on.
+	if err := os.WriteFile(final, []byte("encoded"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var status map[string]string
+
+	// From queued: re-encode by command, then forget the cycle.
+	if err := jrnl.Append(journal.Record{
+		SourcePath: source, OutputPath: final,
+		SourceSize: 5, SourceModTime: time.Now().Add(-time.Hour), // stale fingerprint: forget must re-vouch the current one
+		Witnessed: true, DurationMs: 1000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	q.Enqueue(source, filepath.Join(output, ".processing", "movie.m4v"), "movie.mkv", true)
+	if resp := postJSON(t, ts.URL+"/api/forget", `{"source_path":"`+source+`"}`, &status); resp.StatusCode != http.StatusOK || status["status"] != "forgotten" {
+		t.Fatalf("forget queued = %d %v, want 200 forgotten", resp.StatusCode, status)
+	}
+	if job := q.Dequeue(); job != nil {
+		t.Fatalf("the forgotten cycle still dequeues: %+v", job)
+	}
+	// Durability: the journal now vouches the CURRENT source state,
+	// so the skip oracle keeps the job gone across restarts.
+	rec, ok := jrnl.Get(final)
+	if !ok {
+		t.Fatal("forget left the journal without a record for the output")
+	}
+	info, err := os.Stat(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rec.Matches(source, info.Size(), info.ModTime()) {
+		t.Fatalf("journal still vouches the stale fingerprint: %+v", rec)
+	}
+
+	// From parked — the operator's exact flow: re-encode, hold, forget.
+	q.Enqueue(source, filepath.Join(output, ".processing", "movie.m4v"), "movie.mkv", true)
+	if _, held := q.MarkHeld(source, "held by operator"); !held {
+		t.Fatal("setup: MarkHeld refused")
+	}
+	if err := state.Save(state.SidecarPath(final), &state.FailureRecord{SourcePath: source, Held: true}); err != nil {
+		t.Fatal(err)
+	}
+	if resp := postJSON(t, ts.URL+"/api/forget", `{"source_path":"`+source+`"}`, &status); resp.StatusCode != http.StatusOK {
+		t.Fatalf("forget held = %d %v, want 200", resp.StatusCode, status)
+	}
+	if q.IsParked(source) {
+		t.Fatal("the forgotten held job stayed parked")
+	}
+	if _, err := state.Load(state.SidecarPath(final)); !os.IsNotExist(err) {
+		t.Error("forget left the held sidecar — a restart would resurrect the job as parked")
+	}
+	// The current fingerprint is already vouched: no new entry.
+	if got := jrnl.Len(); got != 2 {
+		t.Errorf("journal Len = %d after an already-vouched forget, want 2 (no downgrade re-append)", got)
+	}
+
+	// Scope guards: no published output, nothing queued, running.
+	if resp := postJSON(t, ts.URL+"/api/forget", `{"source_path":"`+filepath.Join(input, "fresh.mkv")+`"}`, &status); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("forget without an output = %d, want 409 (never-encoded files still need their encode)", resp.StatusCode)
+	}
+	if resp := postJSON(t, ts.URL+"/api/forget", `{"source_path":"`+source+`"}`, &status); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("forget with nothing queued = %d, want 409", resp.StatusCode)
+	}
+	q.Enqueue(source, filepath.Join(output, ".processing", "movie.m4v"), "movie.mkv", false)
+	running := q.Dequeue()
+	if resp := postJSON(t, ts.URL+"/api/forget", `{"source_path":"`+source+`"}`, &status); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("forget of a running job = %d, want 409 (Cancel's territory)", resp.StatusCode)
+	}
+	_ = running
 }
