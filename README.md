@@ -109,7 +109,9 @@ cd handbrake-batch
 cp .env.example .env
 
 # 3. Place your HandBrake preset JSON at ./config/preset.json.
-#    (The repo ships "ReBurn for HB (linux) 1.x v1.0.json" as a reference.)
+#    (The repo ships default-preset.json — copy it there unless you
+#    have your own: it is the watcher's default, "handbrake-batch
+#    default".)
 
 # 4. Build and run.
 docker compose up --build
@@ -128,7 +130,7 @@ handbrake-batch/
 ├── .env.example                 # Environment variable defaults
 ├── README.md                    # This file
 ├── GLOSSARY.md                  # Domain terms
-├── ReBurn for HB (linux) 1.x v1.0.json   # Reference HandBrake preset
+├── default-preset.json           # The watcher's default HandBrake preset
 ├── watcher/                     # Go watcher daemon
 │   ├── go.mod
 │   ├── cmd/watcher/main.go      # Entrypoint, signal handling, heartbeat
@@ -160,7 +162,7 @@ keys mirror the env var names; env vars take precedence.
 | `OUTPUT_DIR` | `/output` | Published `.m4v` destination folder |
 | `CONFIG_DIR` | `/config` | Preset + config mount |
 | `PRESET_FILE` | `/config/preset.json` | HandBrake preset JSON path |
-| `PRESET_NAME` | `ReBurn for HB (linux) 1.x v1.0` | HandBrake preset name (from JSON) |
+| `PRESET_NAME` | `handbrake-batch default` | HandBrake preset name (from JSON) |
 | `HAND_BRAKE` | `/usr/local/bin/HandBrakeCLI` | HandBrakeCLI executable |
 | `FFPROBE` | `/usr/bin/ffprobe` | ffprobe executable |
 | `DRY_RUN` | `0` | `1` = show commands, don't encode |
@@ -244,7 +246,7 @@ services:
       - OUTPUT_DIR=/output
       - CONFIG_DIR=/config
       - PRESET_FILE=/config/preset.json
-      - PRESET_NAME=ReBurn for HB (linux) 1.x v1.0
+      - PRESET_NAME=handbrake-batch default
       - HAND_BRAKE=/usr/local/bin/HandBrakeCLI
       - FFPROBE=/usr/bin/ffprobe
       - DRY_RUN=0
@@ -318,10 +320,21 @@ runtime image.
 
 ## Preset notes
 
-The reference preset (`ReBurn for HB (linux) 1.x v1.0.json`) has two audio
-output slots (AC3 passthrough + AAC transcode) and Foreign Audio Search enabled.
-The Selection policy chooses one English audio input and duplicates it into
-both output slots; subtitles use Foreign Audio Scan burned into the output.
+The shipped default (`default-preset.json`, preset name "handbrake-batch
+default") has two audio output slots (AC3 passthrough + AAC transcode) and
+Foreign Audio Search enabled. The Selection policy chooses one English
+audio input and duplicates it into both output slots; subtitles use Foreign
+Audio Scan burned into the output. **The two-slot audio layout is a code
+contract** — `buildArgs` passes `--audio N,N` — so a custom preset must
+also have exactly two audio slots or the duplication lands wrong.
+
+What the default actually encodes (deliberately unchanged from the
+long-shipped ReBurn reference it replaces, so existing libraries stay
+consistent — ADR 0006): x264 constant quality RF 18, a 720×480
+maximum-size ceiling, forced 29.97 CFR framerate, auto-crop, MP4 with
+chapters and metadata passthrough. Re-authoring the targets (a 1080p
+ceiling, same-as-source framerate, or HEVC) is a one-file preset change
+plus a soak when you want it.
 
 `PRESET_NAME` is a static default (not derived from the JSON) so that preset
 files containing multiple presets don't cause ambiguity. Override with the

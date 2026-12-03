@@ -45,7 +45,7 @@ var defaults = map[string]string{
 	"OUTPUT_DIR":          "/output",
 	"CONFIG_DIR":          "/config",
 	"PRESET_FILE":         "/config/preset.json",
-	"PRESET_NAME":         "ReBurn for HB (linux) 1.x v1.0",
+	"PRESET_NAME":         "handbrake-batch default",
 	"HAND_BRAKE":          "/usr/local/bin/HandBrakeCLI",
 	"FFPROBE":             "/usr/bin/ffprobe",
 	"DRY_RUN":             "0",

@@ -98,7 +98,7 @@
             "PictureWidth": 720,
             "PresetDescription": "",
             "PresetDisabled": false,
-            "PresetName": "ReBurn for HB (linux) 1.x v1.0",
+            "PresetName": "handbrake-batch default",
             "SubtitleAddCC": false,
             "SubtitleAddForeignAudioSearch": true,
             "SubtitleAddForeignAudioSubtitle": false,
