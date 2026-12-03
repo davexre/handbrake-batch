@@ -1,0 +1,39 @@
+# Publish a release image to Docker Hub (ADR 0007, issue #19/#30).
+#
+# Trigger: push of a v* tag — the release identity scripts/release.sh
+# cuts. The tag is the release gate's OUTPUT (clean main, full suite,
+# both smokes already ran before it exists), so this workflow builds
+# and pushes; it adds no gate of its own beyond the build succeeding.
+#
+# Image: davexre/handbrake-batch — CPU build, linux/amd64, private for
+# now. Tags: the exact vX.Y.Z plus :latest moved to it.
+#
+# Machinery is deliberately plain docker steps — no third-party
+# actions (the stdlib-first culture that chose net/http over a router).
+# The Dockerfile builds HandBrake from source: expect tens of minutes.
+#
+# Requires repo secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN
+# (issue #31) — until they exist this workflow fails on purpose; its
+# first real fire is the v1.0.0 release.
+name: publish
+
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Checkout the tagged release
+        uses: actions/checkout@v4
+
+      - name: Log in to Docker Hub
+        run: echo "${{ secrets.DOCKERHUB_TOKEN }}" | docker login --username "${{ secrets.DOCKERHUB_USERNAME }}" --password-stdin
+
+      - name: Build the image (HandBrake compiles from source; be patient)
+        run: docker build --pull -t davexre/handbrake-batch:"${GITHUB_REF_NAME}" -t davexre/handbrake-batch:latest .
+
+      - name: Push the release tag and latest
+        run: docker push davexre/handbrake-batch:"${GITHUB_REF_NAME}" && docker push davexre/handbrake-batch:latest

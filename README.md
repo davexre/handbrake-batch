@@ -121,6 +121,30 @@ docker compose up --build
 # 6. Open the dashboard: http://localhost:8080
 ```
 
+## Running the published image
+
+Each release tag publishes a private image to Docker Hub
+(`davexre/handbrake-batch:<tag>` and `:latest` — ADR 0007), so a
+deployment can pull instead of building:
+
+```bash
+# 1. Authenticate once — the repository is private, so anonymous
+#    pulls fail until logged in.
+docker login
+
+# 2. In your compose file, replace the build: block with the image:
+#      image: davexre/handbrake-batch:v1.0.0
+#    (the published image is the CPU build — GPU/VAAPI deployments
+#    build locally, see GPU support)
+
+# 3. Pull and run.
+docker compose pull && docker compose up -d
+```
+
+Building from source remains the documented path for custom builds
+and the GPU variant; the published image is simply the release build,
+built and pushed by the same gate that cut the tag (ADR 0005).
+
 ## Directory layout
 
 ```
@@ -386,6 +410,13 @@ the release gate. The changelog section is generated from the commit
 subjects and bodies since the previous tag (`CHANGELOG.md`, committed
 riding the tag): the repo writes commit bodies as rationale, so the
 changelog maintains itself. Sections are generated — never hand-edited.
+
+**Publishing is automated from the tag** (ADR 0007): pushing a release
+tag triggers the publish workflow, which builds the image and pushes
+`davexre/handbrake-batch:<tag>` and `:latest` — see *Running the
+published image*. First-time setup (Docker Hub token, repo secrets,
+server login) is walked through by
+`scripts/provision-publish-credentials.sh`.
 
 **Versioning policy:** fixes → patch, features → minor, behavior-contract
 changes → major; you pick the number each time. **Two identities, tied

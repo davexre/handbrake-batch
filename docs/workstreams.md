@@ -13,7 +13,7 @@ before planning anything — it is the status source of truth.
 | 4 | Queue control — Hold a queued job + manual ordering over a FIFO base (issues #9, #10) | [ADR 0004](adr/0004-queue-control.md) | #29 | Merged 2026-12-03 |
 | 5 | Release process — gated tags, generated changelog (issue #20) | [ADR 0005](adr/0005-release-process.md) | #29 | Merged 2026-12-03 |
 | 6 | Default preset — our own file, ReBurn's parameters (issue #21) | [ADR 0006](adr/0006-default-preset.md) | #33 | Merged 2026-12-03 |
-| 7 | Docker Hub publishing on release tags (issue #19; sub-issues #30–#32) | [ADR 0007](adr/0007-docker-hub-publishing.md) | — | Decisions recorded; implementation in progress |
+| 7 | Docker Hub publishing on release tags (issue #19; sub-issues #30–#32) | [ADR 0007](adr/0007-docker-hub-publishing.md) | — | Implementation complete on branch `docker-publish`; #31 (credentials wizard) awaits the operator's run, then soak/first-fire at the v1.0.0 tag, then merge |
 
 Unsequenced future-work ideas live in GitHub Issues, labeled
 [`parking-lot`](https://github.com/davexre/handbrake-batch/issues?q=is%3Aissue+is%3Aopen+label%3Aparking-lot)
