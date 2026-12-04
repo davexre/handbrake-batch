@@ -13,7 +13,7 @@ before planning anything — it is the status source of truth.
 | 4 | Queue control — Hold a queued job + manual ordering over a FIFO base (issues #9, #10) | [ADR 0004](adr/0004-queue-control.md) | #29 | Merged 2026-12-03 |
 | 5 | Release process — gated tags, generated changelog (issue #20) | [ADR 0005](adr/0005-release-process.md) | #29 | Merged 2026-12-03 |
 | 6 | Default preset — our own file, ReBurn's parameters (issue #21) | [ADR 0006](adr/0006-default-preset.md) | #33 | Merged 2026-12-03 |
-| 7 | Docker Hub publishing on release tags (issue #19; sub-issues #30–#32) | [ADR 0007](adr/0007-docker-hub-publishing.md) | #34 | Merged 2026-12-03; first fire at v1.0.0 failed on unprovisioned secrets (the designed guard) — re-run pending after provisioning #31 |
+| 7 | Docker Hub publishing on release tags (issue #19; sub-issues #30–#32) | [ADR 0007](adr/0007-docker-hub-publishing.md) | #34 | Merged 2026-12-03; first fire at v1.0.0 proved the pipeline (guard fired on unprovisioned secrets, provisioned, re-run published davexre/handbrake-batch:v1.0.0 + :latest) |
 
 Unsequenced future-work ideas live in GitHub Issues, labeled
 [`parking-lot`](https://github.com/davexre/handbrake-batch/issues?q=is%3Aissue+is%3Aopen+label%3Aparking-lot)
