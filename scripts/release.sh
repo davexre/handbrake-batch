@@ -98,7 +98,21 @@ git tag -a "$VERSION" -m "handbrake-batch $VERSION — build $BUILD"
 
 echo ""
 echo "RELEASE CUT: $VERSION (build $BUILD) — changelog committed, tag annotated."
+# --- Push: opt-in, and never fire a pipeline that cannot run. The tag
+# push is the publish workflow's trigger (ADR 0007); pushing it while
+# the Docker Hub secrets are unprovisioned fires a known-broken
+# workflow — exactly what happened at the v1.0.0 first fire (run
+# 47235374820, empty docker login). Verify when gh can read secrets;
+# otherwise ask the operator to confirm provisioning before the
+# trigger leaves the machine. ---
 if [ "$FLAG" = "--push" ]; then
+  if command -v gh >/dev/null 2>&1 && gh secret list 2>/dev/null | grep -q '^DOCKERHUB_TOKEN'; then
+    echo "provisioned: DOCKERHUB_TOKEN is set — the publish workflow is ready to fire."
+  elif confirm "pushing the tag triggers the Docker publish workflow — are its secrets provisioned (scripts/provision-publish-credentials.sh)?"; then
+    :
+  else
+    die "aborted before push. The tag $VERSION stands locally; provision the pipeline, then push with: git push origin main && git push origin $VERSION"
+  fi
   git push origin main
   git push origin "$VERSION"
   echo "PUSHED: main and $VERSION."

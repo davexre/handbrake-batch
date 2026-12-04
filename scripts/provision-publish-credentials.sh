@@ -237,6 +237,28 @@ note "lives in your password manager and, next, in GitHub secrets."
 stage "GitHub: repo secrets"
 say "The publish workflow reads exactly two secrets:"
 say "DOCKERHUB_USERNAME and DOCKERHUB_TOKEN (.github/workflows/publish.yml)."
+# Pre-flight, learned at the v1.0.0 first fire (run 47235374820): a PAT
+# without the Secrets permission authenticates fine and then cannot set
+# or list secrets — the old failure text ("gh not ready") pointed at
+# the wrong cause. Name the gap before attempting anything.
+if command -v gh >/dev/null 2>&1 && gh secret list >/dev/null 2>&1; then
+  step "gh can manage repo secrets with this token — proceeding."
+else
+  warn "gh cannot manage repo secrets with this token."
+  note "A PAT without the Secrets permission authenticates but cannot"
+  note "set or list secrets. Two ways forward:"
+  note ""
+  note "  1. Add 'Secrets: Read and write' (Repository permissions) to"
+  note "     your PAT in Settings -> Developer settings -> Personal"
+  note "     access tokens, then re-run this wizard for the automated"
+  note "     path."
+  note "  2. Set both secrets in the browser now:"
+  note "     Settings -> Secrets and variables -> Actions -> New repository secret"
+  note "       DOCKERHUB_USERNAME = ${DOCKERHUB_USERNAME}"
+  note "       DOCKERHUB_TOKEN    = (the token from stage 1)"
+  note ""
+  pause "Provision via either path, then press Enter to continue."
+fi
 pause "Press Enter to write both via gh."
 set_secret DOCKERHUB_USERNAME "$DOCKERHUB_USERNAME"
 set_secret DOCKERHUB_TOKEN "$DOCKERHUB_TOKEN"

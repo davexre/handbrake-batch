@@ -404,6 +404,11 @@ scripts/release.sh v1.0.0        # gate, changelog, tag; prints push reminder
 scripts/release.sh v1.0.0 --push # same, then pushes main and the tag
 ```
 
+With `--push`, the script verifies the Docker Hub secrets are
+provisioned before pushing the tag (or asks you to confirm, when the
+token in use cannot check) — the tag push is the publish workflow's
+trigger, and it refuses to fire a pipeline that cannot run.
+
 The gate: a clean tree on `main`, `go vet` + `go test -race`, and both
 process-level smokes — your soak is the workstream gate; the suite is
 the release gate. The changelog section is generated from the commit
