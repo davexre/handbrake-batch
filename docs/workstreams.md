@@ -14,7 +14,7 @@ before planning anything — it is the status source of truth.
 | 5 | Release process — gated tags, generated changelog (issue #20) | [ADR 0005](adr/0005-release-process.md) | #29 | Merged 2026-12-03 |
 | 6 | Default preset — our own file, ReBurn's parameters (issue #21) | [ADR 0006](adr/0006-default-preset.md) | #33 | Merged 2026-12-03 |
 | 7 | Docker Hub publishing on release tags (issue #19; sub-issues #30–#32) | [ADR 0007](adr/0007-docker-hub-publishing.md) | #34 | Merged 2026-12-03; first fire at v1.0.0 proved the pipeline (guard fired on unprovisioned secrets, provisioned, re-run published davexre/handbrake-batch:v1.0.0 + :latest) |
-| 8 | Two-slot audio contract enforced — the preset's audio slots translated to CLI flags (issue #36) | [ADR 0008](adr/0008-audio-slot-cli-translation.md) | (branch `issue-36-audio-slot-contract`; PR to open) | In flight |
+| 8 | Two-slot audio contract enforced — the preset's audio slots translated to CLI flags (issue #36) | [ADR 0008](adr/0008-audio-slot-cli-translation.md) | #37 | In flight — awaiting operator soak |
 
 Unsequenced future-work ideas live in GitHub Issues, labeled
 [`parking-lot`](https://github.com/davexre/handbrake-batch/issues?q=is%3Aissue+is%3Aopen+label%3Aparking-lot)
