@@ -51,17 +51,31 @@ type Encoder struct {
 	presetFile    string
 	presetName    string
 	dryRun        bool
+	audioSlots    *audioSlots
 }
 
 // NewEncoder creates an Encoder. presetFile/presetName control HandBrake's
 // encoding parameters; ffprobePath drives the Selection probe.
+//
+// The preset's two AudioList slots are translated to per-track CLI
+// settings here, once: HandBrakeCLI ignores AudioList for tracks picked
+// with --audio, so without this translation both output slots silently
+// fall back to HandBrakeCLI's default audio (issue #36, ADR 0008). A
+// preset that can't be translated is a loud warning plus today's
+// command line — warn-and-encode-anyway, the operator's chosen failure
+// policy — never a silent guess at settings.
 func NewEncoder(handBrakePath, ffprobePath, presetFile, presetName string, dryRun bool) *Encoder {
+	slots, err := loadAudioSlots(presetFile, presetName)
+	if err != nil {
+		log.Printf("encode: preset audio slots not translated: %v — both audio tracks will use HandBrakeCLI's defaults; fix the preset to enforce the two-slot contract (issue #36, ADR 0008)", err)
+	}
 	return &Encoder{
 		handBrakePath: handBrakePath,
 		ffprobePath:   ffprobePath,
 		presetFile:    presetFile,
 		presetName:    presetName,
 		dryRun:        dryRun,
+		audioSlots:    slots,
 	}
 }
 
@@ -262,10 +276,13 @@ func (e *Encoder) Encode(ctx context.Context, sourcePath, outputPath string, onP
 	return result, nil
 }
 
-// buildArgs constructs the HandBrakeCLI command exactly as hbbatch did: the
-// preset (all encoding parameters), the selected audio track duplicated into
-// both of the preset's audio output slots, and the subtitle decision (a
-// specific burned-in track, or HandBrake's Foreign Audio Scan, burned in).
+// buildArgs constructs the HandBrakeCLI command: the preset (all video
+// and container parameters), the selected audio track duplicated into
+// the preset's two audio output slots, the translated per-slot audio
+// settings (HandBrakeCLI ignores a preset's AudioList for --audio
+// tracks, so the slots must ride the command line — issue #36, ADR
+// 0008), and the subtitle decision (a specific burned-in track, or
+// HandBrake's Foreign Audio Scan, burned in).
 func (e *Encoder) buildArgs(decision *selection.Decision, sourcePath, outputPath string) []string {
 	audioTrack := strconv.Itoa(decision.Audio.Track)
 	args := []string{
@@ -273,6 +290,7 @@ func (e *Encoder) buildArgs(decision *selection.Decision, sourcePath, outputPath
 		"--preset", e.presetName,
 		"--audio", audioTrack + "," + audioTrack,
 	}
+	args = append(args, e.audioSlots.args()...)
 
 	switch decision.Subtitle.Mode {
 	case selection.ModeForced, selection.ModeEnglish:
