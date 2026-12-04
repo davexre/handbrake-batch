@@ -111,7 +111,8 @@ cp .env.example .env
 # 3. Place your HandBrake preset JSON at ./config/preset.json.
 #    (The repo ships default-preset.json — copy it there unless you
 #    have your own: it is the watcher's default, "handbrake-batch
-#    default".)
+#    default". The watcher refuses to start without a preset
+#    HandBrakeCLI can load.)
 
 # 4. Build and run.
 docker compose up --build
@@ -362,13 +363,17 @@ The slot settings reach HandBrake via the command line, not the preset
 file alone: HandBrakeCLI ignores a preset's `AudioList` for tracks
 selected with `--audio`, so the watcher translates the preset's two
 slots into per-track flags (`--aencoder`, `--mixdown`, `--ab`,
-`--arate`) at startup. A preset the translation can't honor — wrong
-slot count, quality-mode audio, unparseable JSON — logs a loud warning
-and encodes with HandBrakeCLI's default audio rather than guessing.
-Because the translation reads the same file HandBrakeCLI does, **the
-code and the preset ship together**: after upgrading, re-copy
-`default-preset.json` to your config mount so its slots match what the
-translation expects.
+`--arate`) at startup. The failure policy is split by what HandBrakeCLI
+can still do: a preset that **loads but doesn't translate** (wrong slot
+count, quality-mode audio) logs a loud warning and encodes with
+HandBrakeCLI's default audio rather than guessing; a preset HandBrakeCLI
+**cannot load at all** (missing file, unparseable JSON, no preset named
+`PRESET_NAME` in it) makes the watcher refuse to start — every encode
+would exit before starting, so churning the queue against it is worse
+than useless. Because the translation reads the same file HandBrakeCLI
+does, **the code and the preset ship together**: after upgrading,
+re-copy `default-preset.json` to your config mount so its slots match
+what the translation expects.
 
 What the default actually encodes (deliberately unchanged from the
 long-shipped ReBurn reference it replaces, so existing libraries stay

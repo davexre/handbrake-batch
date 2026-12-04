@@ -61,9 +61,11 @@ type Encoder struct {
 // settings here, once: HandBrakeCLI ignores AudioList for tracks picked
 // with --audio, so without this translation both output slots silently
 // fall back to HandBrakeCLI's default audio (issue #36, ADR 0008). A
-// preset that can't be translated is a loud warning plus today's
-// command line — warn-and-encode-anyway, the operator's chosen failure
-// policy — never a silent guess at settings.
+// preset that loads but doesn't translate is a loud warning plus
+// today's command line — warn-and-encode-anyway, the operator's chosen
+// failure policy — never a silent guess at settings. (A preset that
+// cannot load at all never gets this far: main's VerifyPreset gate
+// refuses to start first.)
 func NewEncoder(handBrakePath, ffprobePath, presetFile, presetName string, dryRun bool) *Encoder {
 	slots, err := loadAudioSlots(presetFile, presetName)
 	if err != nil {

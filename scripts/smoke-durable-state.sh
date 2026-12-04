@@ -50,6 +50,12 @@ export STABILITY_SECONDS=1
 export POLL_INTERVAL=300ms
 export MAX_ATTEMPTS=2
 
+# The startup gate (ADR 0008) refuses to start without a preset
+# HandBrakeCLI can load; running the real one also exercises the real
+# audio-slot translation on every fake-binary invocation.
+export PRESET_FILE="$CFG/preset.json"
+cp "$REPO/default-preset.json" "$CFG/preset.json"
+
 run_watcher() {  # run_watcher <logfile>
   "$TMP/watcher" -input-dir "$IN" -output-dir "$OUT" > "$1" 2>&1 &
   WPID=$!

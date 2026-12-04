@@ -35,7 +35,7 @@ var (
 // changes: the startup log line shows it, so `docker compose logs` always
 // reveals which code the container is actually running (the image is only
 // refreshed on an explicit `docker compose build` / `up --build`).
-const buildVersion = "2026-12-04-audio-slots"
+const buildVersion = "2026-12-04-preset-gate"
 
 func main() {
 	flag.Parse()
@@ -52,6 +52,17 @@ func main() {
 	}
 	if *dryRun {
 		cfg.DryRun = true
+	}
+
+	// A preset HandBrakeCLI cannot load is a broken deployment, not a
+	// per-file failure: every encode would exit before starting and
+	// burn the whole tree's attempt budgets while restarts keep
+	// re-arming the doomed jobs. Refuse to start, like a bad config
+	// (the operator's decision after the 2026-12-04 soak incident;
+	// ADR 0008). Audio-slot translation failures are deliberately not
+	// fatal — those encodes still run, under warn-and-encode-anyway.
+	if err := encode.VerifyPreset(cfg.PresetFile, cfg.PresetName); err != nil {
+		log.Fatalf("HandBrakeCLI cannot load the preset: %v — fix the preset file/name (config PRESET_FILE/PRESET_NAME) and restart", err)
 	}
 
 	log.Printf("starting handbrake-batch watcher: build=%s input=%s output=%s preset=%s max_jobs=%d stability_sec=%d max_attempts=%d api_port=%d",
