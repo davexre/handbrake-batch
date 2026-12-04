@@ -205,9 +205,17 @@ func TestEncodeDryRunSkipsWithoutExecuting(t *testing.T) {
 	}
 }
 
-func TestBuildArgsMatchesHbbatchConstruction(t *testing.T) {
+// The exact HandBrakeCLI command the watcher issues, characterized
+// against the shipped preset: hbbatch's construction (preset, the
+// Selection duplication --audio N,N, burned-in subtitle decision,
+// input/output) plus, since issue #36 (ADR 0008), the translated
+// per-slot audio settings HandBrakeCLI requires for --audio tracks.
+// Reading the real preset file here — not a fixture — keeps this the
+// end-to-end alarm: a preset or translation drift shows up as a
+// command-line diff.
+func TestBuildArgsConstructsWatcherCommand(t *testing.T) {
 	enc := NewEncoder("/usr/local/bin/HandBrakeCLI", "/usr/bin/ffprobe",
-		"/config/preset.json", "handbrake-batch default", false)
+		filepath.Join("..", "..", "..", "default-preset.json"), "handbrake-batch default", false)
 
 	forced := &selection.Decision{
 		Audio:    selection.AudioDecision{Track: 2, Reason: selection.ReasonEnglishAudio},
@@ -215,9 +223,13 @@ func TestBuildArgsMatchesHbbatchConstruction(t *testing.T) {
 	}
 	got := enc.buildArgs(forced, "/input/Show/S01E01.mkv", "/output/.processing/Show/S01E01.m4v")
 	want := []string{
-		"--preset-import-file", "/config/preset.json",
+		"--preset-import-file", filepath.Join("..", "..", "..", "default-preset.json"),
 		"--preset", "handbrake-batch default",
 		"--audio", "2,2",
+		"--aencoder", "copy,av_aac",
+		"--mixdown", "none,dpl2",
+		"--ab", "384,192",
+		"--arate", "auto,48",
 		"--subtitle", "3",
 		"--subtitle-burned", "1",
 		"-i", "/input/Show/S01E01.mkv",
@@ -233,9 +245,13 @@ func TestBuildArgsMatchesHbbatchConstruction(t *testing.T) {
 	}
 	got = enc.buildArgs(scan, "/in.mkv", "/out.m4v")
 	want = []string{
-		"--preset-import-file", "/config/preset.json",
+		"--preset-import-file", filepath.Join("..", "..", "..", "default-preset.json"),
 		"--preset", "handbrake-batch default",
 		"--audio", "1,1",
+		"--aencoder", "copy,av_aac",
+		"--mixdown", "none,dpl2",
+		"--ab", "384,192",
+		"--arate", "auto,48",
 		"--subtitle", "scan",
 		"--subtitle-burned", "1",
 		"-i", "/in.mkv",
@@ -243,6 +259,31 @@ func TestBuildArgsMatchesHbbatchConstruction(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("scan args:\n got:  %q\n want: %q", got, want)
+	}
+}
+
+// The warn-and-encode-anyway path (ADR 0008): a preset the translation
+// cannot honor still encodes — with today's legacy command line, both
+// slots left to HandBrakeCLI's own defaults. NewEncoder logs the
+// warning; this pins that no per-slot audio flags leak into the
+// command.
+func TestBuildArgsOmitsAudioFlagsWhenTranslationFails(t *testing.T) {
+	enc := NewEncoder("/usr/local/bin/HandBrakeCLI", "/usr/bin/ffprobe",
+		filepath.Join(t.TempDir(), "missing-preset.json"), "handbrake-batch default", false)
+
+	got := enc.buildArgs(&selection.Decision{
+		Audio:    selection.AudioDecision{Track: 1, Reason: selection.ReasonEnglishAudio},
+		Subtitle: selection.SubtitleDecision{Mode: selection.ModeScan},
+	}, "/in.mkv", "/out.m4v")
+
+	joined := strings.Join(got, " ")
+	if !strings.Contains(joined, "--audio 1,1") {
+		t.Errorf("args %q lost the Selection duplication (--audio 1,1)", joined)
+	}
+	for _, flag := range []string{"--aencoder", "--mixdown", "--ab", "--arate"} {
+		if strings.Contains(joined, flag) {
+			t.Errorf("args %q carry %q from a failed translation — the policy is HandBrakeCLI defaults, not half-translated slots", joined, flag)
+		}
 	}
 }
 

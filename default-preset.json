@@ -2,7 +2,11 @@
     "PresetList": [
         {
             "AlignAVStart": false,
-            "AudioCopyMask": [],
+            "AudioCopyMask": [
+                "aac",
+                "ac3",
+                "eac3"
+            ],
             "AudioEncoderFallback": "ac3",
             "AudioLanguageList": [
                 "eng"
@@ -12,8 +16,8 @@
                     "AudioBitrate": 384,
                     "AudioCompressionLevel": -1.0,
                     "AudioDitherMethod": "auto",
-                    "AudioEncoder": "copy:ac3",
-                    "AudioMixdown": "5point1",
+                    "AudioEncoder": "copy",
+                    "AudioMixdown": "none",
                     "AudioNormalizeMixLevel": false,
                     "AudioSamplerate": "auto",
                     "AudioTrackDRCSlider": 0.0,

@@ -345,12 +345,30 @@ runtime image.
 ## Preset notes
 
 The shipped default (`default-preset.json`, preset name "handbrake-batch
-default") has two audio output slots (AC3 passthrough + AAC transcode) and
-Foreign Audio Search enabled. The Selection policy chooses one English
-audio input and duplicates it into both output slots; subtitles use Foreign
-Audio Scan burned into the output. **The two-slot audio layout is a code
-contract** — `buildArgs` passes `--audio N,N` — so a custom preset must
-also have exactly two audio slots or the duplication lands wrong.
+default") has two audio output slots and Foreign Audio Search enabled.
+Slot 1 is **Auto Passthru** — the selected source track passes through
+unchanged when its codec is `aac`, `ac3`, or `eac3` (the
+`AudioCopyMask`), stereo included; any other codec (DTS, FLAC, Opus, …)
+encodes to AC3 instead (the preset's `AudioEncoderFallback`). Slot 2 is
+an AAC 192 transcode with a Dolby Pro Logic II mixdown (plain stereo
+when the source is stereo). The Selection policy chooses one English
+audio input and duplicates it into both output slots; subtitles use
+Foreign Audio Scan burned into the output. **The two-slot audio layout
+is a code contract** — `buildArgs` passes `--audio N,N` — so a custom
+preset must also have exactly two audio slots or the duplication lands
+wrong.
+
+The slot settings reach HandBrake via the command line, not the preset
+file alone: HandBrakeCLI ignores a preset's `AudioList` for tracks
+selected with `--audio`, so the watcher translates the preset's two
+slots into per-track flags (`--aencoder`, `--mixdown`, `--ab`,
+`--arate`) at startup. A preset the translation can't honor — wrong
+slot count, quality-mode audio, unparseable JSON — logs a loud warning
+and encodes with HandBrakeCLI's default audio rather than guessing.
+Because the translation reads the same file HandBrakeCLI does, **the
+code and the preset ship together**: after upgrading, re-copy
+`default-preset.json` to your config mount so its slots match what the
+translation expects.
 
 What the default actually encodes (deliberately unchanged from the
 long-shipped ReBurn reference it replaces, so existing libraries stay
