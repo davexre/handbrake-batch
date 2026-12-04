@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -25,6 +26,17 @@ import (
 	"handbrake-batch/watcher/internal/state"
 )
 
+// builtinPresetFile is the default preset baked into the image: the
+// Dockerfile COPYs the repo's default-preset.json here, and the
+// watcher falls back to it when a deployment mounts no preset file —
+// a bare `docker compose up` encodes with the shipped default instead
+// of crash-looping on a missing config (the operator's 2026-12-04
+// decision, after the manual-copy step bit twice). A mounted file is
+// always authoritative; only absence falls back.
+// TestBuiltinPresetPathMatchesDockerfile pins this path against the
+// Dockerfile so the two files cannot drift apart.
+const builtinPresetFile = "/app/default-preset.json"
+
 var (
 	inputDir  = flag.String("input-dir", "", "watched source folder (overrides INPUT_DIR)")
 	outputDir = flag.String("output-dir", "", "published output folder (overrides OUTPUT_DIR)")
@@ -35,7 +47,7 @@ var (
 // changes: the startup log line shows it, so `docker compose logs` always
 // reveals which code the container is actually running (the image is only
 // refreshed on an explicit `docker compose build` / `up --build`).
-const buildVersion = "2026-12-04-preset-gate"
+const buildVersion = "2026-12-04-builtin-preset"
 
 func main() {
 	flag.Parse()
@@ -61,12 +73,13 @@ func main() {
 	// (the operator's decision after the 2026-12-04 soak incident;
 	// ADR 0008). Audio-slot translation failures are deliberately not
 	// fatal — those encodes still run, under warn-and-encode-anyway.
-	if err := encode.VerifyPreset(cfg.PresetFile, cfg.PresetName); err != nil {
+	presetFile := resolvePresetFile(cfg.PresetFile, builtinPresetFile)
+	if err := encode.VerifyPreset(presetFile, cfg.PresetName); err != nil {
 		log.Fatalf("HandBrakeCLI cannot load the preset: %v — fix the preset file/name (config PRESET_FILE/PRESET_NAME) and restart", err)
 	}
 
 	log.Printf("starting handbrake-batch watcher: build=%s input=%s output=%s preset=%s max_jobs=%d stability_sec=%d max_attempts=%d api_port=%d",
-		buildVersion, cfg.InputDir, cfg.OutputDir, cfg.PresetFile, cfg.MaxJobs, cfg.StabilitySec, cfg.MaxAttempts, cfg.APIPort)
+		buildVersion, cfg.InputDir, cfg.OutputDir, presetFile, cfg.MaxJobs, cfg.StabilitySec, cfg.MaxAttempts, cfg.APIPort)
 
 	// hbbatch set umask 002 so created files stayed group-writable, matching
 	// the 0o775 directory permissions used throughout. The watcher inherits
@@ -78,7 +91,7 @@ func main() {
 
 	q := queue.NewQueue()
 	enc := encode.NewEncoder(
-		cfg.HandBrake, cfg.FFProbe, cfg.PresetFile, cfg.PresetName, cfg.DryRun,
+		cfg.HandBrake, cfg.FFProbe, presetFile, cfg.PresetName, cfg.DryRun,
 	)
 
 	// The completion journal is the skip oracle's store (ADR 0002): an
@@ -219,6 +232,23 @@ func main() {
 		log.Printf("poller exited with error: %v", err)
 	}
 	log.Printf("watcher stopped")
+}
+
+// resolvePresetFile picks the preset file the watcher will actually
+// use: the configured path when it exists on disk, the image's
+// built-in default when the configured path is absent. Absence is the
+// only fallback trigger — a file that exists but cannot be read or
+// parsed is the operator speaking, and the startup gate refuses on it
+// rather than silently substituting the default.
+func resolvePresetFile(configured, builtin string) string {
+	if _, err := os.Stat(configured); err == nil || !errors.Is(err, fs.ErrNotExist) {
+		return configured
+	}
+	if _, err := os.Stat(builtin); err == nil {
+		log.Printf("preset file %s not mounted; using the image's built-in default preset: %s", configured, builtin)
+		return builtin
+	}
+	return configured // neither exists: the startup gate refuses, naming the configured path
 }
 
 // worker dequeues jobs and encodes them in a loop until stop is closed.

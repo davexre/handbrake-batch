@@ -135,6 +135,11 @@ RUN chmod +x /usr/local/bin/HandBrakeCLI
 COPY --from=builder /watcher /usr/local/bin/watcher
 RUN chmod +x /usr/local/bin/watcher
 
+# The image's built-in default preset: the watcher's fallback when a
+# deployment mounts no preset file (cmd/watcher's builtinPresetFile
+# must match this path — main_test.go pins them together).
+COPY default-preset.json /app/default-preset.json
+
 # Verify HandBrakeCLI runs.
 RUN HandBrakeCLI --version
 
