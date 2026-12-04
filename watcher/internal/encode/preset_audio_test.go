@@ -50,6 +50,65 @@ func TestAudioSlotsNilRendersNoFlags(t *testing.T) {
 	}
 }
 
+// The startup gate (ADR 0008): VerifyPreset answers exactly one
+// question — can HandBrakeCLI load this preset at all? The shipped
+// preset must verify; the fatal classes (unreadable, unparseable,
+// name missing) must fail it, because main refuses to start on them.
+// Translation failures are not its business: a preset with a broken
+// AudioList still loads, so VerifyPreset passes it to the
+// warn-and-encode-anyway path.
+func TestVerifyPreset(t *testing.T) {
+	if err := VerifyPreset(filepath.Join("..", "..", "..", "default-preset.json"), "handbrake-batch default"); err != nil {
+		t.Fatalf("the shipped preset must verify: %v", err)
+	}
+
+	dir := t.TempDir()
+	stale := filepath.Join(dir, "stale.json")
+	if err := os.WriteFile(stale, []byte(`{"PresetList":[{"PresetName":"ReBurn for HB (linux) 1.x v1.0"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	malformed := filepath.Join(dir, "malformed.json")
+	if err := os.WriteFile(malformed, []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A translation-shaped failure (1 slot, say) is NOT VerifyPreset's
+	// to reject: the preset loads, encodes run, warn-and-encode-anyway
+	// governs the audio shape.
+	loadsBadShape := filepath.Join(dir, "bad-shape.json")
+	if err := os.WriteFile(loadsBadShape, []byte(`{"PresetList":[{"PresetName":"P","AudioList":[{}]}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name  string
+		err   error
+		parts []string
+	}{
+		{"unreadable file", VerifyPreset(filepath.Join(dir, "nope.json"), "P"), []string{"reading preset file"}},
+		{"malformed JSON", VerifyPreset(malformed, "P"), []string{"parsing preset JSON"}},
+		{"stale name", VerifyPreset(stale, "handbrake-batch default"), []string{"not found"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.err == nil {
+				t.Fatal("expected an error, got none")
+			}
+			for _, part := range tc.parts {
+				if !strings.Contains(tc.err.Error(), part) {
+					t.Errorf("error %q does not carry %q", tc.err.Error(), part)
+				}
+			}
+		})
+	}
+
+	// A translation-shaped failure is not VerifyPreset's to reject: the
+	// preset loads, encodes run, and warn-and-encode-anyway owns the
+	// audio shape.
+	if err := VerifyPreset(loadsBadShape, "P"); err != nil {
+		t.Errorf("a loadable preset with a broken AudioList must verify: %v", err)
+	}
+}
+
 // Every structural failure must land in the warn-and-encode-anyway
 // path with a reason the operator can act on — never a half
 // translation or a silent default.

@@ -59,23 +59,14 @@ type presetEntry struct {
 	AudioCopyMask []string     `json:"AudioCopyMask"`
 }
 
-// loadAudioSlots reads the same preset file HandBrakeCLI will be given
-// and translates the named preset's AudioList — exactly two slots, the
-// Selection duplication contract (ADR 0006) — into per-slot CLI
-// settings. Structural problems return an error and the caller's
-// policy is warn-and-encode-anyway (ADR 0008):
-//
-//   - unreadable file or unparseable JSON;
-//   - no preset named presetName in the file;
-//   - an AudioList with a slot count other than exactly 2;
-//   - a slot with no AudioEncoder, or one in quality mode
-//     (AudioTrackQualityEnable — not translated in v1; the shipped
-//     preset is bitrate-mode).
-//
-// Token validity beyond structure is HandBrakeCLI's own business: the
-// values pass through verbatim so the two programs can never disagree
-// about what a token means.
-func loadAudioSlots(presetFile, presetName string) (*audioSlots, error) {
+// loadPresetEntry reads the preset file and finds the named preset.
+// Its failures are the fatal class: a file HandBrakeCLI cannot read or
+// parse, or a name it cannot find, means no encode in the tree can
+// even start (HandBrakeCLI dumps its preset catalog and exits 2). The
+// watcher refuses to start on these — VerifyPreset is the gate main
+// runs — rather than burn every file's attempt budget against a
+// broken deployment.
+func loadPresetEntry(presetFile, presetName string) (*presetEntry, error) {
 	data, err := os.ReadFile(presetFile)
 	if err != nil {
 		return nil, fmt.Errorf("reading preset file: %w", err)
@@ -88,15 +79,49 @@ func loadAudioSlots(presetFile, presetName string) (*audioSlots, error) {
 		return nil, fmt.Errorf("parsing preset JSON: %w", err)
 	}
 
-	var entry *presetEntry
 	for i := range preset.PresetList {
 		if preset.PresetList[i].PresetName == presetName {
-			entry = &preset.PresetList[i]
-			break
+			return &preset.PresetList[i], nil
 		}
 	}
-	if entry == nil {
-		return nil, fmt.Errorf("preset %q not found in %s", presetName, presetFile)
+	return nil, fmt.Errorf("preset %q not found in %s", presetName, presetFile)
+}
+
+// VerifyPreset checks that HandBrakeCLI will be able to load the named
+// preset at all: the file is readable, parses as a preset, and
+// contains presetName. The watcher refuses to start when this fails
+// (the operator's 2026-12-04 decision, after the soak incident: a
+// preset HandBrakeCLI cannot find dooms every encode in the tree
+// before it starts, while restarts keep re-arming the failures).
+// Translation failures — an AudioList the slot translation can't
+// honor — are deliberately not fatal: encodes still run there, under
+// the warn-and-encode-anyway policy.
+func VerifyPreset(presetFile, presetName string) error {
+	_, err := loadPresetEntry(presetFile, presetName)
+	return err
+}
+
+// loadAudioSlots translates the named preset's AudioList — exactly
+// two slots, the Selection duplication contract (ADR 0006) — into
+// per-slot CLI settings. Translation problems return an error and the
+// caller's policy is warn-and-encode-anyway (ADR 0008):
+//
+//   - an AudioList with a slot count other than exactly 2;
+//   - a slot with no AudioEncoder, or one in quality mode
+//     (AudioTrackQualityEnable — not translated in v1; the shipped
+//     preset is bitrate-mode).
+//
+// The fatal classes (unreadable, unparseable, name not found) surface
+// here too, for callers that skip VerifyPreset; in the running
+// watcher main has already refused to start on them.
+//
+// Token validity beyond structure is HandBrakeCLI's own business: the
+// values pass through verbatim so the two programs can never disagree
+// about what a token means.
+func loadAudioSlots(presetFile, presetName string) (*audioSlots, error) {
+	entry, err := loadPresetEntry(presetFile, presetName)
+	if err != nil {
+		return nil, err
 	}
 	if len(entry.AudioList) != 2 {
 		return nil, fmt.Errorf("preset %q has %d audio slots, want exactly 2 — buildArgs passes --audio N,N (the Selection contract, ADR 0006)",

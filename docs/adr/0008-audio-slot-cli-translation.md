@@ -43,11 +43,26 @@ sources, the watcher's exact invocation), pre-fix:
   encodes to AC3 with an auto mixdown (5.1 stays 5.1, stereo stays
   stereo).
 - **Untranslatable preset — warn and encode anyway.** If the preset
-  file can't be read, doesn't contain `PRESET_NAME`, has a slot count
-  other than exactly 2, or has a slot the translation doesn't cover
-  (quality-mode audio), the watcher logs a loud warning and issues the
-  legacy command line — HandBrakeCLI's default audio. Queue liveness
-  over a hard failure; a startup refusal was offered and declined.
+  has a slot count other than exactly 2, or has a slot the translation
+  doesn't cover (quality-mode audio), the watcher logs a loud warning
+  and issues today's command line — HandBrakeCLI's default audio.
+  Queue liveness over a hard failure; a startup refusal was offered
+  and declined.
+- **A preset HandBrakeCLI cannot load — refuse to start.** The first
+  soak of this workstream started against a stale `/config/preset.json`
+  (the ReBurn-era file, whose only preset is the old name) while the
+  new build requests "handbrake-batch default": HandBrakeCLI dumped
+  its preset catalog and exited 2 on every attempt, so the whole tree
+  burned attempt budgets against a failure that could never clear —
+  and the durable-state design (restarts re-arm unspent budgets) made
+  the retry cycle hard to escape by hand. The operator's revised call,
+  same day: unreadable file, unparseable JSON, or a missing preset
+  **name** is a broken deployment, not a per-file failure — the
+  watcher now refuses to start on it (`VerifyPreset`, a
+  `log.Fatalf` alongside the other config-class fatals). This
+  supersedes nothing above: a preset that *loads* but doesn't
+  translate stays warn-and-encode-anyway, because those encodes still
+  run.
 
 Fix-candidate evidence that settled the shape (same harness):
 
@@ -94,6 +109,11 @@ Fix-candidate evidence that settled the shape (same harness):
 - Quality-mode slots (`AudioTrackQualityEnable`) are not translated in
   v1 — they take the warn-and-encode-anyway path. The shipped preset
   is bitrate-mode.
+- The startup gate changes what the process-level smokes need: both
+  now mount the real `default-preset.json` as their `PRESET_FILE`, so
+  every fake-binary invocation exercises the real slot translation,
+  and a broken preset fails the smoke the same way it would fail a
+  deployment — at startup, loudly.
 - Outputs change: files encoded before this carried two default AAC
   tracks; new encodes carry the passthrough pair. Existing journaled
   outputs stay skipped — re-encoding any of them is a per-file operator
