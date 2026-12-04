@@ -241,11 +241,33 @@ pause "Press Enter to write both via gh."
 set_secret DOCKERHUB_USERNAME "$DOCKERHUB_USERNAME"
 set_secret DOCKERHUB_TOKEN "$DOCKERHUB_TOKEN"
 say "Confirming they are visible to the repo..."
+SECRETS_CONFIRMED=0
 if command -v gh >/dev/null 2>&1 && gh secret list 2>/dev/null | \
    grep -q DOCKERHUB_TOKEN; then
   step "Verified: gh sees DOCKERHUB_USERNAME and DOCKERHUB_TOKEN."
-else
-  warn "could not list secrets; check with: gh secret list"
+  SECRETS_CONFIRMED=1
+fi
+if [ "$SECRETS_CONFIRMED" -ne 1 ]; then
+  # Learned the hard way at the v1.0.0 first fire (run 47235374820):
+  # the workflow failed with an empty docker login because this stage
+  # had silently skipped — the operator's PAT lacked the Secrets
+  # permission, gh secret set failed, and the closing summary's
+  # "still to do" list was easy to miss. Never let that pass quietly:
+  # if the secrets are not confirmed set, the workflow WILL fail on
+  # the next release tag, so spell out the manual fallback now.
+  warn "the two secrets are NOT confirmed set."
+  note "If gh cannot manage secrets (a PAT without the Secrets"
+  note "permission fails silently above), set them in the browser:"
+  note ""
+  note "    Settings -> Secrets and variables -> Actions -> New repository secret"
+  note "    DOCKERHUB_USERNAME = ${DOCKERHUB_USERNAME}"
+  note "    DOCKERHUB_TOKEN    = (the token from stage 1)"
+  note ""
+  note "The publish workflow will fail on the next release tag until"
+  note "both exist. Nothing else this wizard does can substitute."
+  if ! confirm "Have you set both secrets (browser or otherwise)?"; then
+    SKIPPED+=("GitHub secrets DOCKERHUB_USERNAME/DOCKERHUB_TOKEN (set manually: Settings -> Secrets -> Actions)")
+  fi
 fi
 
 # ── Stage 3: the media server's pull login (human-only, remote machine) ───
