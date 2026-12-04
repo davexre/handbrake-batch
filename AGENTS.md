@@ -16,6 +16,10 @@ mirrored output tree.
 
 ## How this repo works
 
+- Main is protected: every change — including docs-only bookkeeping —
+  lands via a short-lived branch and a pull request. Do not push to
+  main directly, even though the token can bypass the rule; the PR is
+  the review record, and the bypass is a footgun, not a permission.
 - Decisions are ADRs, one per workstream; workstream status lives in
   `docs/workstreams.md`. When a decision is missing, surface the open
   list there and ask the operator.
