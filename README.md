@@ -108,11 +108,11 @@ cd handbrake-batch
 # 2. Copy the env example and adjust paths if needed.
 cp .env.example .env
 
-# 3. Place your HandBrake preset JSON at ./config/preset.json.
-#    (The repo ships default-preset.json — copy it there unless you
-#    have your own: it is the watcher's default, "handbrake-batch
-#    default". The watcher refuses to start without a preset
-#    HandBrakeCLI can load.)
+# 3. Optional: place your own HandBrake preset JSON at
+#    ./config/preset.json to pin or customize it. Without one, the
+#    watcher uses the default preset baked into the image
+#    ("handbrake-batch default" — same file as default-preset.json in
+#    the repo, which you can copy as a starting point).
 
 # 4. Build and run.
 docker compose up --build
@@ -367,13 +367,16 @@ slots into per-track flags (`--aencoder`, `--mixdown`, `--ab`,
 can still do: a preset that **loads but doesn't translate** (wrong slot
 count, quality-mode audio) logs a loud warning and encodes with
 HandBrakeCLI's default audio rather than guessing; a preset HandBrakeCLI
-**cannot load at all** (missing file, unparseable JSON, no preset named
-`PRESET_NAME` in it) makes the watcher refuse to start — every encode
-would exit before starting, so churning the queue against it is worse
-than useless. Because the translation reads the same file HandBrakeCLI
-does, **the code and the preset ship together**: after upgrading,
-re-copy `default-preset.json` to your config mount so its slots match
-what the translation expects.
+**cannot load at all** (unparseable JSON, or no preset named `PRESET_NAME`
+in it) makes the watcher refuse to start — every encode would exit
+before starting, so churning the queue against it is worse than
+useless. One exception: a deployment that mounts **no preset file**
+uses the default preset baked into the image, with a startup log line
+naming both paths — a mounted file is always authoritative, only
+absence falls back. Because the translation reads the same file
+HandBrakeCLI does, **the code and a custom preset ship together**:
+after changing either, re-copy your preset to the config mount so its
+slots match what the translation expects.
 
 What the default actually encodes (deliberately unchanged from the
 long-shipped ReBurn reference it replaces, so existing libraries stay

@@ -63,6 +63,18 @@ sources, the watcher's exact invocation), pre-fix:
   supersedes nothing above: a preset that *loads* but doesn't
   translate stays warn-and-encode-anyway, because those encodes still
   run.
+- **A deployment that mounts no preset file uses the one baked into
+  the image.** The same soak's second lesson: the "default preset"
+  required a manual copy to the config mount, and nothing automated
+  that step — the new startup gate turned the stale mount into a
+  crash loop, twice. The Dockerfile now bakes
+  `default-preset.json` into the image, and the watcher falls back
+  to it only when the configured `PRESET_FILE` is absent (a startup
+  log line names both paths). A mounted file stays authoritative —
+  present-but-broken still refuses to start — and the compose
+  config mount stays read-only: writing a default into the
+  operator's config directory was considered and rejected on exactly
+  that constraint.
 
 Fix-candidate evidence that settled the shape (same harness):
 
@@ -114,6 +126,12 @@ Fix-candidate evidence that settled the shape (same harness):
   every fake-binary invocation exercises the real slot translation,
   and a broken preset fails the smoke the same way it would fail a
   deployment — at startup, loudly.
+- The image bakes the default preset at `/app/default-preset.json`
+  and `cmd/watcher`'s `builtinPresetFile` names that path — one
+  contract in two files, pinned by
+  `TestBuiltinPresetPathMatchesDockerfile` so they cannot drift. A
+  bare `docker compose up` now encodes with the shipped default; the
+  README's quick start no longer requires the manual copy.
 - Outputs change: files encoded before this carried two default AAC
   tracks; new encodes carry the passthrough pair. Existing journaled
   outputs stay skipped — re-encoding any of them is a per-file operator

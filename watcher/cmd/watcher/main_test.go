@@ -420,3 +420,53 @@ func TestRunJobSuccessJournalsEncodeDuration(t *testing.T) {
 		t.Errorf("DurationMs = %d, want >= 150 from the sleeping fake", rec.DurationMs)
 	}
 }
+
+// The image's baked preset path and cmd/watcher's builtinPresetFile
+// constant are one contract living in two files — the historic
+// disease (ADR 0001). This pins the Dockerfile's COPY against the
+// constant so an edit to either cannot silently orphan the fallback.
+func TestBuiltinPresetPathMatchesDockerfile(t *testing.T) {
+	dockerfile, err := os.ReadFile(filepath.Join("..", "..", "..", "Dockerfile"))
+	if err != nil {
+		t.Fatalf("reading Dockerfile: %v", err)
+	}
+	want := "COPY default-preset.json " + builtinPresetFile
+	if !strings.Contains(string(dockerfile), want) {
+		t.Errorf("Dockerfile does not bake the preset at %s — builtinPresetFile and the COPY have drifted; want a line %q", builtinPresetFile, want)
+	}
+	// The COPY's source must really ship at the repo root, or the
+	// image build breaks (or worse, copies some other file).
+	if _, err := os.Stat(filepath.Join("..", "..", "..", "default-preset.json")); err != nil {
+		t.Errorf("the preset the Dockerfile COPYs is missing from the repo root: %v", err)
+	}
+}
+
+// resolvePresetFile's fallback fires only on absence: a mounted file
+// is authoritative, a deployment with no preset file gets the
+// image's built-in default, and a missing-everywhere configuration
+// stays missing so the startup gate can refuse with the configured
+// path. (The exists-but-unreadable case stays authoritative too —
+// the ErrNotExist check in resolvePresetFile — but constructing a
+// reliably unreadable file cross-platform is not worth the flake.)
+func TestResolvePresetFileFallbackOnlyOnAbsence(t *testing.T) {
+	dir := t.TempDir()
+	mounted := filepath.Join(dir, "mounted.json")
+	if err := os.WriteFile(mounted, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	builtin := filepath.Join(dir, "builtin.json")
+	if err := os.WriteFile(builtin, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	absent := filepath.Join(dir, "absent.json")
+
+	if got := resolvePresetFile(mounted, builtin); got != mounted {
+		t.Errorf("a mounted preset file is authoritative: got %q, want %q", got, mounted)
+	}
+	if got := resolvePresetFile(absent, builtin); got != builtin {
+		t.Errorf("an absent configured file falls back to the built-in: got %q, want %q", got, builtin)
+	}
+	if got := resolvePresetFile(absent, filepath.Join(dir, "also-absent.json")); got != absent {
+		t.Errorf("with nothing mounted the configured path must survive so the gate refuses naming it: got %q, want %q", got, absent)
+	}
+}
