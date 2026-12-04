@@ -1,0 +1,9 @@
+# CODEOWNERS — davexre owns the entire repository: every pull request
+# requests their review. Enforcement is deliberately NOT enabled via
+# branch protection ("require review from Code Owners"): as a solo
+# maintainer, davexre authors or pushes the branches behind every PR,
+# and GitHub does not let a PR author satisfy their own required code
+# owner review — enabling it would deadlock all merges. CODEOWNERS
+# here is the automatic review request plus self-discipline; revisit
+# if a second trusted reviewer joins.
+* @davexre
