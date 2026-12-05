@@ -183,6 +183,7 @@ func (p *Planner) OnStable(sourcePath string) {
 	// releases one deliberately.
 	if rec, err := state.Load(state.SidecarPath(final)); err == nil && rec.StartupSkipped && !rearm {
 		p.queue.RestoreStartupSkipped(sourcePath, processing, rel, "skipped at startup")
+		log.Printf("restored startup skip (Re-arm or change the source to encode it): file=%s", sourcePath)
 		return
 	}
 

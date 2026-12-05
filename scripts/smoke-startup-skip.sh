@@ -109,6 +109,8 @@ wait_for 'curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:$API/api/queu
 sleep 2
 [ "$(invocations)" = "0" ] || { echo "FAIL: restart encoded something (invocations=$(invocations))"; exit 1; }
 frame | grep -q '"startup_skipped":2' || { echo "FAIL: blue list after restart"; frame; exit 1; }
+grep -q "restored startup skip (Re-arm or change the source to encode it)" "$TMP/run2.log" \
+  || { echo "FAIL: the restore must say what happened, like every sibling restore"; exit 1; }
 echo "phase2: restart kept both skips, zero encodes"
 
 echo "== phase 3: a file that arrives after startup encodes =="

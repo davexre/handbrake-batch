@@ -290,7 +290,14 @@ func (p *Poller) flushStable(cb func(string)) {
 		if now.Sub(pf.stableAt) >= time.Duration(p.stabilitySeconds)*time.Second {
 			pf.enqueued = true
 			ready = append(ready, path)
-			p.debugf("file stabilized, enqueuing: path=%s", path)
+			// "Reporting", not "enqueuing": the poller hands a stable
+			// file to the planner, and the planner owns the decision —
+			// a startup skip, a journal skip, or a held restore all
+			// report without anything entering the encode queue, and
+			// the old wording read like a contradiction one line after
+			// the census marked the same file "not encoding" (issue
+			// #38 soak feedback).
+			p.debugf("file stabilized, reporting to planner: path=%s", path)
 		}
 	}
 	p.mu.Unlock()
