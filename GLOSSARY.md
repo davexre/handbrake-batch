@@ -21,8 +21,12 @@ A discovered file whose final output exists and whose journal entry shows the so
 _Avoid_: completed, done (those imply success, not just existence)
 
 **Sidecar**:
-A `.failed` text file next to an output path, recording failure attempts and the last error.
+A `.failed` text file next to an output path, recording failure attempts and the last error — or one of its other statuses: a held flag (ADR 0004) or the startup-skip mark (ADR 0009).
 _Avoid_: error log, ledger
+
+**Startup skip**:
+A file present in the input tree at the census that runs when `SKIP_EXISTING_ON_START` first activates, durably recorded in its sidecar and restored as skipped at every startup; encoded normally once its source changes, or released deliberately by Re-arm.
+_Avoid_: initial skip, pre-existing skip, ignored file
 
 **Stability window**:
 The period a file's size and mtime must be unchanged before it is enqueued.
