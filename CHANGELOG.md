@@ -6,6 +6,342 @@ previous tag. Sections are generated — never hand-edited; if a
 section is wrong, the fix belongs in the generator or the commits,
 not in this file.
 
+## v1.1.0 — 2026-12-05
+
+Build: `2026-12-05-startup-skip`
+
+### Fixed
+
+- **fix: name the secrets-permission gap up front; gate the tag push on provisioning (#31)**
+  Two fixes out of the v1.0.0 first fire, one in each script that could have prevented it. The wizard's stage 2 now pre-flights gh secret list BEFORE attempting to set: a PAT without the Secrets permission authenticates fine and then cannot set or list secrets, and the old failure text ('gh not ready') pointed at the wrong cause — the gap is now named with both remedies spelled out (add the permission, or set the two secrets in the browser, values printed). release.sh's --push path now verifies DOCKERHUB_TOKEN exists when the token in use can read secrets, and otherwise asks the operator to confirm provisioning before pushing the tag — the tag push IS the publish workflow's trigger, so the release process now refuses to fire a pipeline that cannot run; declining leaves the local tag standing with the exact recovery command printed. ADR 0005's process gains this as documented behavior in the README's Releasing section.
+
+- **fix: the wizard never lets unconfirmed secrets pass quietly (#31)**
+  The v1.0.0 first fire (Actions run 47235374820) failed exactly as ADR 0007's designed guard intends — docker login with an empty username because the repo secrets were never set — but the road there was quieter than it should have been: the operator's PAT lacks the Secrets permission, so the wizard's gh secret set failed and stage 2's only signal was a warn-and-skip that the closing summary listed under 'still to do' — easy to miss, and the release was cut anyway. Stage 2 now verifies after attempting and, if the secrets are not confirmed set, stops to spell out the browser fallback verbatim (Settings -> Secrets and variables -> Actions, both names, which values) and gates on an explicit confirmation before moving on, with the plain statement that the workflow will fail on the next release tag until both exist. Also flips ledger row 7 to merged (PR #34) with the first-fire state recorded honestly.
+
+
+### Documentation
+
+- **docs: carry SKIP_EXISTING_ON_START in the env surfaces**
+  The option shipped in the README's config table but never reached
+  .env.example (which claims to document every variable) or the repo
+  compose's environment list — the two places an operator copies from
+  when wiring it up, and exactly the reference gap that made the first
+  soak attempt hard to configure correctly.
+
+- **docs: ledger row 9 references PR #39**
+
+- **docs: ledger row 8 references PR #37**
+
+- **docs: record the PR-only rule for main in AGENTS.md**
+  The operator confirmed the branch protection on main is intentional: every change rides a short-lived branch and a PR. This landed the moment it was confirmed, and lands as a PR itself — the first under the rule — because the alternative was pushing this directly to main, which is exactly the behavior it exists to prevent. The bullet states the bypass explicitly: credentials CAN push to main, and that makes the rule easy to violate silently, so the contract lives where every cold start reads it. The session's earlier docs-only bookkeeping commits went straight to main; the rule now covers those too.
+
+- **docs: LICENSE (MIT) and CODEOWNERS (repo-wide, davexre)**
+  MIT chosen over GPL-2.0 and GPL-3.0 with the deciding fact on the table: the published Docker image embeds HandBrake, which is GPLv2 with v2-only components — GPL-3.0 on this repo would be uncombinable with them in a distributed work, and GPL-2.0 would work but adds copyleft obligations to original wrapper code that gains nothing from them. MIT keeps the watcher maximally reusable; the image's GPL obligations ride on HandBrake's own license, with an explicit third-party notice in the LICENSE saying so — the notice matters because the repo now publishes images, and the MIT header alone would otherwise misrepresent a combined artifact. CODEOWNERS makes davexre the owner of the full tree so every PR auto-requests their review; branch-protection enforcement is deliberately left OFF, documented in the file itself: GitHub forbids a PR author from satisfying their own required code-owner review, and as the solo author of every branch in this repo, enabling it would deadlock all merges.
+
+- **docs: workstream 7's first fire closed out in the ledger**
+  The re-run published davexre/handbrake-batch:v1.0.0 and :latest — verified live on the Hub (amd64, digest sha256:cce0b5bf...). #31 closed with all three stages complete, #19's umbrella closed with all three sub-issues done, and both milestones complete: 'Release on Docker Hub' by definition, and 'Finish first release' with every bug fixed, both deferred enhancements shipped (#20 the release process, #21 the default preset), and the v1.0.0 tag carrying the changelog of everything it contains. The pipeline's first fire earned three hardening fixes that ride in the repo for the next cold start: the correct registry-auth verification endpoint, the never-pass-quietly secrets gate, and the release.sh --push provisioning check that refuses to fire an unprovisioned pipeline.
+
+
+### Internal
+
+- **poller: report stability, don't claim the planner's enqueue**
+  Issue #38 soak feedback: a census-marked file logged "startup skip:
+  present at the census, not encoding" and, one second later, "file
+  stabilized, enqueuing" — a contradiction on screen. The poller's
+  word was wrong, not the behavior: it hands stable files to the
+  planner, and the planner owns the decision — a startup skip, a
+  journal skip, or a held restore all report without anything entering
+  the encode queue. The debug line now says what happens ("reporting
+  to planner"), and the startup-skip restore says its outcome too,
+  like every sibling restore (held, failed, journal skip) already did
+  — a restart previously showed reporting lines with no word on why
+  nothing encoded.
+
+  No behavior change: log wording plus the restore line the durable
+  restores' convention already called for. The smoke's restart phase
+  now greps for the restore line so the clarity is pinned, not just
+  intended. Gate: go vet + go test -race (132 tests) + the three
+  smokes green.
+
+- **state: sidecar writes create their parent directory**
+  The first real soak of the startup skip (issue #38) encoded the
+  whole tree despite a correct build and a set option, and the
+  docker-level reproduction caught what every gate had missed: a
+  sidecar lives next to the *final* output path, and a fresh output
+  tree has no mirrored subdirectories until something writes there.
+  The census and the Hold command can be the first writers for a
+  nested file — the encode path owns MkdirAll, but nothing else did —
+  so every census mark for a nested file failed
+  ("recording startup skip failed: ... no such file or directory"),
+  the file never entered the startup-skip list, and the normal flow
+  encoded it. Real libraries are nested; the unit tests and the smoke
+  used root-level files, which is exactly how the blind spot survived
+  130 passing tests.
+
+  The fix is in one place, the writer: state.Save creates the sidecar's
+  parent directory (0o775, the encode path's contract) before writing,
+  so every current and future sidecar caller inherits the guarantee.
+  This also fixes the Hold command's latent copy of the same hole — a
+  hold on a queued job in a fresh nested tree failed to persist and
+  silently resurrected as a normal job after a restart.
+
+  Pinned at every layer: Save into a fresh nested tree (plus the
+  umask-002 group-writable contract asserted under the watcher's own
+  umask), a census test on a nested path, and the smoke's second
+  census file now lives in a subdirectory. The docker reproduction
+  that caught the bug — fresh trees, nested media files, the census
+  env — goes from "warning: recording startup skip failed" + immediate
+  encoding to two marked files, sidecars in the mirrored subdirectory,
+  and zero encodes.
+
+  Gate: go vet + go test -race (132 tests) + all three smokes green.
+  buildVersion unchanged: the branch's soak had not successfully
+  started before this fix.
+
+- **compose: make SKIP_EXISTING_ON_START interpolatable, document it**
+  The previous commit hardcoded SKIP_EXISTING_ON_START=0 in the
+  environment list — correct as a default, but an operator who passes
+  options the PUID/PGID way (SKIP_EXISTING_ON_START=1 docker compose
+  up) gets the default silently. Which is exactly how the first soak
+  attempt armed nothing: the testing checkout's compose carried no
+  entry, the command line carried no variable, and the watcher
+  correctly encoded the tree. The interpolatable form honors both
+  styles — compose-file editors change the fallback, command-line
+  users override it — and the README's full compose example now lists
+  the option so the reference is complete.
+
+- **startup skip: durably ignore the tree present at first activation**
+  SKIP_EXISTING_ON_START=1 (default off) makes the startup where the
+  option first appears run a one-time census over the initial tree
+  walk: files already in the input tree are durably recorded as
+  skipped — never encoded on this or any later restart — and only
+  files that arrive or change afterwards are processed. Issue #38's
+  scenario: a deployment pointed at a populated tree must not chew
+  through it on first contact.
+
+  The operator's 2026-12-05 decisions (ADR 0009) shape the mechanism.
+  The durable record is the sidecar — a startup_skipped status added
+  additively to the .failed record, the same pattern Held followed
+  (ADR 0004) — because journaling the skip as a completion would be
+  inert to the skip oracle (which only consults entries whose output
+  exists) while fabricating history entries with no file behind them.
+  The census honors everything durable it finds: held stays held,
+  unspent failure budgets re-queue, journaled and inferred completions
+  defer to the normal flow that already handles them; only files that
+  would have started work (fresh, or changed-before-startup journal
+  mismatches) are marked. A marker at <output>/.startup-skip.done
+  makes the census once per option activation, not once per restart —
+  and the census never touches the oracle's skip counter, which stays
+  its own telemetry.
+
+  The planner's restore order gains one branch above the journal
+  oracle (a mismatch would otherwise re-arm the skip into work at
+  every rediscovery): re-arm mark -> held -> startup skip -> journal
+  oracle -> re-arm -> failure restore -> fresh. A source change
+  consumes its re-arm mark and releases the skip exactly like a
+  parked job; the dashboard's Re-arm releases one deliberately — no
+  new command, the parked family already carries it. The queue's
+  Job gains a StartupSkip flag (parked-class, split at the display
+  boundary); the frame gains a startup_skipped list and count; the
+  dashboard gets the operator's requested blue section.
+
+  Two defects surfaced by the new unit tests during development are
+  fixed in-tree and pinned: the census initially marked
+  inferred-completion candidates (output exists, no journal — that
+  branch records its own no-work skip), and OnStable's startup-skip
+  branch returned before honoring a consumed re-arm mark, so a
+  changed source could never release its skip.
+
+  Verification: unit coverage at every layer (sidecar round-trip and
+  additive-format pin, queue restore/release, the census
+  classification table, marker once-ness, poller hook seams, frame
+  split, config env/JSON surfaces); a new process-level smoke,
+  scripts/smoke-startup-skip.sh, drives the whole workstream with the
+  real watcher build and fake binaries — census marks two files with
+  zero encodes, a restart keeps them skipped, a fresh arrival
+  encodes, Re-arm releases one, and a source change releases the
+  last. Gate: go vet + go test -race (111 tests) + all three smokes
+  green.
+
+  buildVersion bumps so the soak identifies the build.
+
+- **ADR 0009: startup skip — ignore the tree present at first activation**
+  Issue #38 asked for an option to ignore files already in the input
+  tree at startup, so a deployment pointed at a populated tree does
+  not process the whole thing on first contact. The dashboard should
+  show the skipped files distinctly (blue, "skipped at startup").
+
+  The operator answered the four open questions on 2026-12-05. The
+  load-bearing one: the durable record is a sidecar with a new
+  startup_skipped status — journaling the skip as a completion was
+  rejected on evidence, because the journal's skip oracle only
+  consults entries whose output exists, so an entry for a
+  never-encoded file is inert machinery that would still put
+  completions in the history with no file behind them. The sidecar
+  does the durability by itself and rides machinery that already
+  exists: restore on every startup, cleared by re-arm on source
+  change, released deliberately by the dashboard's Re-arm.
+
+  The census runs once per option activation (SKIP_EXISTING_ON_START,
+  default off), not once per restart: a marker in the output tree
+  records it ran, and a deployment that predates the option can adopt
+  it. It defers every file with durable state to the normal flow —
+  held restores held, unspent failure sidecars re-queue, journal and
+  inferred skips stay their own thing — and marks only the files that
+  would have started work at startup. Deferral is what keeps the
+  census from double-counting the oracle's telemetry or writing over
+  evidence-backed state.
+
+  Ledger row 9 opened; the behavior lands as the next commit on this
+  branch.
+
+- **image: bake the default preset; fall back to it when none is mounted**
+  The soak's second lesson. The "default preset" was a repo file the
+  operator had to copy to the config mount by hand — nothing automated
+  the step — so the new startup gate turned the stale ReBurn mount into
+  a crash-looping container, twice in one evening. The gate was right
+  about the file; the deployment story was wrong about who provisions
+  it.
+
+  The operator's third 2026-12-04 decision (ADR 0008): the image carries
+  the default. The Dockerfile bakes default-preset.json at
+  /app/default-preset.json, and the watcher uses it only when the
+  configured PRESET_FILE is absent — a startup log line names both
+  paths. A mounted file stays authoritative (present-but-broken still
+  refuses to start), so custom presets are untouched, and the compose
+  config mount stays read-only — writing a default into the operator's
+  config directory was considered and rejected on exactly that
+  constraint.
+
+  One contract, two files: builtinPresetFile in cmd/watcher names the
+  path the Dockerfile COPYs; TestBuiltinPresetPathMatchesDockerfile
+  pins them together so an edit to either cannot silently orphan the
+  fallback — the drift discipline ADR 0001 exists for.
+
+  Verified on the release image with the branch binary and no preset
+  mounted:
+
+    preset file /config/preset.json not mounted; using the image's
+    built-in default preset: /app/default-preset.json
+    starting handbrake-batch watcher: build=2026-12-04-builtin-preset
+    ... preset=/app/default-preset.json ...
+
+  A bare `docker compose up` now encodes with the shipped default; the
+  README quick start drops the manual copy (it remains the documented
+  way to pin or customize), and .env.example notes the authority rule.
+  Gate: go vet + go test -race (112 tests) + both smokes green.
+  buildVersion bumps so the re-soak identifies the build.
+
+- **watcher: refuse to start when HandBrakeCLI can't load the preset**
+  The workstream's first soak started against a stale /config/preset.json
+  (the ReBurn-era file) while the new build requests "handbrake-batch
+  default": HandBrakeCLI dumped its preset catalog and exited 2 on every
+  attempt — every encode in the tree failed before starting, burned its
+  attempt budget, and the durable-state design (restarts re-arm unspent
+  budgets, cancel only parks in-flight encodes) made the cycle hard to
+  escape by hand. Reproduced locally: a preset file without the requested
+  name yields exactly the operator's catalog-dump log tail.
+
+  The operator's revised 2026-12-04 decision (ADR 0008, second decision
+  block): a preset HandBrakeCLI cannot load — unreadable, unparseable, or
+  name missing — is a broken deployment, not a per-file failure, and the
+  watcher refuses to start on it, like any other config-class fatal. This
+  does not supersede the earlier warn-and-encode-anyway answer: that
+  policy governs presets that LOAD but don't translate (encodes still
+  run there); the two policies are now split by that exact line.
+
+  Changes:
+
+  - internal/encode: loadPresetEntry is the shared loadability check;
+    VerifyPreset is the exported gate main runs before anything else
+    starts. loadAudioSlots keeps translation-only failures for the
+    warn path.
+  - cmd/watcher/main: the gate, placed with the other config-class
+    fatals, before the startup banner — a broken deployment prints one
+    clear line and exits 1 (verified end-to-end on the release image:
+    stale ReBurn-named preset -> "HandBrakeCLI cannot load the preset:
+    preset \"handbrake-batch default\" not found", exit 1, no queue
+    churn).
+  - Both process-level smokes now mount the real default-preset.json as
+    PRESET_FILE: they exercise the real slot translation, and a broken
+    preset fails a smoke the way it fails a deployment.
+  - Unit tests pin the split: VerifyPreset passes the shipped preset,
+    fails the three fatal classes with their reasons, and passes a
+    loadable-but-untranslatable preset (shape stays warn territory).
+  - README states the boundary; buildVersion bumps to
+    2026-12-04-preset-gate so the re-soak identifies the build.
+
+  Gate: go vet + go test -race (110 tests) + both smokes green.
+
+- **encode: translate the preset's audio slots to CLI flags (issue #36)**
+  HandBrakeCLI ignores a preset's AudioList for tracks selected with
+  --audio: each explicit track is appended as a bare dict and, absent
+  --aencoder, stamped with the container-default AAC. Every encode this
+  pipeline ever ran therefore carried two default AAC tracks — the
+  video half of the preset applied, the audio half silently discarded.
+  Issue #36's mediainfo (two identical AAC LC 6-channel tracks) is the
+  exact signature; ADR 0008 has the source receipts and the reproduction
+  matrix.
+
+  The fix translates the preset's own two AudioList slots into the
+  per-track flags HandBrakeCLI does honor (--aencoder, --mixdown, --ab,
+  --arate), read once at startup from the same file HandBrakeCLI gets.
+  The preset stays the single source of truth; hard-coding the settings
+  in Go was rejected because it would silently override every custom
+  preset's slots.
+
+  The shipped preset changes with the code, per the operator's
+  2026-12-04 decisions (ADR 0008): slot 1 becomes Auto Passthru — "pass
+  through the original for the first track, even if it's 2 channel
+  format" — with AudioCopyMask [aac, ac3, eac3] (mp3 offered, declined);
+  non-masked sources keep the AC3 fallback; a preset the translation
+  can't honor warns loudly and encodes anyway (queue liveness over a
+  startup refusal, the operator's explicit choice). copy:ac3 was
+  rejected on measured evidence: an EAC3 source drops slot 1 entirely
+  (single aac,2 output).
+
+  Tests pin every seam: the golden translation of the shipped preset,
+  the rendered flags, the structural-failure table behind the warning,
+  the warn path's command shape (no half-translated slots), and the
+  full characterization of the watcher's command line read against the
+  real preset file. Both smokes pass; the release gate (vet + race +
+  smokes) is green.
+
+  End-to-end on the release image, real watcher binary from this
+  branch, updated preset mounted:
+
+    ac3 5.1  -> ac3,6 + aac,2   (passthrough + ProLogic AAC)
+    eac3 5.1 -> eac3,6 + aac,2  (the surround original, untouched)
+
+  Deployment note: the code and the preset ship together — an old
+  copy:ac3 preset under the new code reproduces the EAC3 slot-drop, so
+  upgrading deployments must re-copy default-preset.json to their
+  config mount (README states it; the operator's soak covers it).
+
+  buildVersion bumps so the soak identifies the build.
+
+- **ADR 0008: enforce the two-slot audio contract via CLI translation**
+  Issue #36 reported two identical 6-channel AAC tracks where the default
+  preset promises a passthrough surround slot plus a 2-channel ProLogic
+  AAC slot. Root cause (verified against HandBrakeCLI master source and
+  reproduced on the release image): --audio puts the CLI in
+  explicit-tracks mode, where the preset's AudioList is never consulted
+  for the selected tracks — without --aencoder the CLI stamps the
+  container-default AAC onto every track. The audio half of the preset
+  has been silently discarded on every encode since the hbbatch port.
+
+  The operator answered the three open questions on 2026-12-04: slot 1
+  is Auto Passthru of the original track (mask aac/ac3/eac3, mp3
+  declined; "pass through the original for the first track, even if it's
+  2 channel format"); non-masked sources keep the AC3 fallback; a preset
+  the translation can't honor means warn-and-encode-anyway, not a
+  startup refusal. The evidence matrix in the ADR records why copy:ac3
+  was rejected (EAC3 sources drop slot 1 entirely) and why hard-coding
+  the slot settings in Go was rejected (the preset stays the single
+  source of truth).
+
+  Ledger row 8 opened; the behavior lands as the next commit on this
+  branch.
 ## v1.0.0 — 2026-12-03
 
 Build: `2026-12-03-default-preset`
