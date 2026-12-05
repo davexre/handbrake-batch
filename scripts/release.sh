@@ -47,6 +47,33 @@ fi
 BUILD="$(sed -n 's/^const buildVersion = "\(.*\)"$/\1/p' watcher/cmd/watcher/main.go)"
 [ -n "$BUILD" ] || die "could not read buildVersion from watcher/cmd/watcher/main.go"
 
+# --- Gate 2, first: the toolchain must meet the module's own go
+# directive. A Go older than that fails inside vet with technically
+# accurate, completely undecipherable errors ("Int64 not declared by
+# package atomic" + a trailing "note: module requires Go 1.22"), and
+# pre-1.21 toolchains cannot even auto-download the version the
+# module asks for. The gate should say what to do, not make the
+# operator decode a compiler note (the v1.1.0 cut attempt, 2026-12-05).
+# Bash 3.2-compatible arithmetic: Go's major is a single digit, so
+# major*100+minor orders every pairing we will ever see. ---
+ver_num() {  # ver_num 1.18.1 -> 118 ; ver_num 1.22 -> 122
+  local IFS='.'
+  set -- $1
+  [ "$#" -ge 2 ] || return 1
+  echo $(( $1 * 100 + $2 ))
+}
+MODGO="$(awk '$1 == "go" { print $2; exit }' watcher/go.mod)"
+[ -n "$MODGO" ] || die "could not read the go directive from watcher/go.mod"
+TOOLGO="$(go env GOVERSION)"
+TOOLGO="${TOOLGO#go}"  # go1.24.2 -> 1.24.2
+MOD_NUM="$(ver_num "$MODGO")" || die "unparsable go directive '$MODGO' in watcher/go.mod"
+TOOL_NUM="$(ver_num "$TOOLGO")" || \
+  die "unparsable toolchain version '$TOOLGO' — install Go from https://go.dev/dl/"
+if [ "$TOOL_NUM" -lt "$MOD_NUM" ]; then
+  die "Go $TOOLGO is older than the module's requirement (go $MODGO) — install a current toolchain (https://go.dev/dl/; the Dockerfile builds with golang:1.24-bookworm, keep gate and build in lockstep), then rerun"
+fi
+echo "== gate: toolchain (go $TOOLGO >= $MODGO) =="
+
 # --- Gate 2: the full automated suite. The operator's soak is the
 # workstream gate; this is the release gate. ---
 echo "== gate: unit suite =="
