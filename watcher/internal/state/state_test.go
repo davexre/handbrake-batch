@@ -130,3 +130,37 @@ func TestHeldRoundTripsAndOmitsWhenFalse(t *testing.T) {
 		t.Error("legacy sidecar read as held")
 	}
 }
+
+// A startup-skip sidecar round-trips its flag, and a plain record
+// stays byte-identical to the pre-ADR-0009 format — the same additive
+// discipline Held followed (ADR 0004).
+func TestStartupSkippedRoundTripsAndOmitsWhenFalse(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "movie.m4v.failed")
+	rec := &FailureRecord{
+		SourcePath:     "/input/movie.mkv",
+		StartupSkipped: true,
+		LastFailed:     "2026-12-05T12:00:00Z",
+	}
+	if err := Save(path, rec); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !got.StartupSkipped {
+		t.Error("startup_skipped flag did not round-trip — the restore rule depends on it")
+	}
+
+	plain := filepath.Join(t.TempDir(), "plain.m4v.failed")
+	if err := Save(plain, &FailureRecord{Attempts: 1, LastError: "boom"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("startup_skipped")) {
+		t.Errorf("non-skipped sidecar gained a startup key: %s", data)
+	}
+}

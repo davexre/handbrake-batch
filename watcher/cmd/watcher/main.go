@@ -47,7 +47,7 @@ var (
 // changes: the startup log line shows it, so `docker compose logs` always
 // reveals which code the container is actually running (the image is only
 // refreshed on an explicit `docker compose build` / `up --build`).
-const buildVersion = "2026-12-04-builtin-preset"
+const buildVersion = "2026-12-05-startup-skip"
 
 func main() {
 	flag.Parse()
@@ -196,9 +196,29 @@ func main() {
 		}
 	}()
 
+	// The startup-skip census (ADR 0009): at the first startup with
+	// SKIP_EXISTING_ON_START active — the marker in the output tree
+	// records whether it has run — every file the initial walk finds
+	// is classified by the planner. Files with durable state or a
+	// recorded completion defer to the normal flow; only files that
+	// would have started work at startup get the startup-skip sidecar.
+	// The marker is written once the walk finishes, so the census runs
+	// once per option activation, never again on restarts.
+	var startupSink func(string)
+	var startupDone func()
+	if cfg.SkipExistingOnStart && discovery.StartupCensusDue(cfg.OutputDir) {
+		log.Printf("startup census active (SKIP_EXISTING_ON_START): files present in the input tree at this moment will be recorded as skipped at startup (ADR 0009)")
+		startupSink = planner.OnStartupCensus
+		startupDone = func() {
+			if err := discovery.MarkStartupCensusDone(cfg.OutputDir); err != nil {
+				log.Printf("warning: writing the startup-census marker failed — the census will run again at the next startup: %v", err)
+			}
+		}
+	}
+
 	pollerDone := make(chan error, 1)
 	go func() {
-		pollerDone <- p.Run(ctx, planner.OnStable, cfg.PollInterval)
+		pollerDone <- p.Run(ctx, planner.OnStable, startupSink, startupDone, cfg.PollInterval)
 	}()
 
 	// Wait for shutdown signal.

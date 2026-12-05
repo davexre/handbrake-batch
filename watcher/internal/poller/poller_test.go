@@ -2,6 +2,7 @@ package poller
 
 import (
 	"os"
+	"context"
 	"path/filepath"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ func TestFirstObservationAdoptsFileMtime(t *testing.T) {
 	}
 
 	p := New(input, 60, nil, nil)
-	if err := p.ScanExisting(nil); err != nil {
+	if err := p.ScanExisting(nil, nil); err != nil {
 		t.Fatalf("ScanExisting: %v", err)
 	}
 
@@ -119,4 +120,57 @@ func TestLiveChangeRestartsClockAtNow(t *testing.T) {
 	if _, ok := p.Awaiting()[source]; !ok {
 		t.Error("a freshly changed file is not awaiting stability")
 	}
+}
+
+// The startup census seam (ADR 0009): ScanExisting's onStartup hook
+// receives every media file the walk finds, synchronously and in walk
+// order, and only media — the census never sees ignored files. The
+// poller itself stays policy-free: it reports paths, nothing else.
+func TestScanExistingStartupHookSeesMediaFiles(t *testing.T) {
+	input := t.TempDir()
+	media := filepath.Join(input, "movie.mkv")
+	ignored := filepath.Join(input, "notes.txt")
+	for _, f := range []string{media, ignored} {
+		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	p := New(input, 60, nil, nil)
+	var seen []string
+	if err := p.ScanExisting(nil, func(path string) { seen = append(seen, path) }); err != nil {
+		t.Fatalf("ScanExisting: %v", err)
+	}
+	if len(seen) != 1 || seen[0] != media {
+		t.Fatalf("startup hook saw %q, want exactly the media file", seen)
+	}
+
+	// The nil sink behaves exactly as before: a plain walk.
+	if err := p.ScanExisting(nil, nil); err != nil {
+		t.Fatalf("ScanExisting with no startup sink: %v", err)
+	}
+}
+
+// Run's onStartupDone fires once the initial walk has finished — the
+// caller's cue to write the census marker — and never on later
+// restarts of the loop (the ctx is cancelled immediately after).
+func TestRunFiresStartupDoneAfterInitialScan(t *testing.T) {
+	input := t.TempDir()
+	media := filepath.Join(input, "movie.mkv")
+	if err := os.WriteFile(media, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	p := New(input, 60, nil, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{}, 1)
+	go func() {
+		_ = p.Run(ctx, nil, func(string) {}, func() { done <- struct{}{} }, 50*time.Millisecond)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the startup-done callback never fired after the initial scan")
+	}
+	cancel()
 }

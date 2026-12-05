@@ -139,8 +139,11 @@ func (p *Poller) Awaiting() map[string]time.Time {
 
 // ScanExisting walks inputDir and enqueues all existing media files as
 // candidates. The caller's onCandidate function is invoked for each file
-// that passes the ignore filter.
-func (p *Poller) ScanExisting(onCandidate func(path string)) error {
+// that passes the ignore filter. onStartup, when non-nil, is invoked
+// synchronously for each walked file instead — the startup census sink
+// (ADR 0009); the caller decides which sink a walk uses, and the
+// poller never learns what the sink does with the paths.
+func (p *Poller) ScanExisting(onCandidate func(path string), onStartup func(path string)) error {
 	p.mu.Lock()
 	p.onCandidate = onCandidate
 	p.mu.Unlock()
@@ -161,6 +164,9 @@ func (p *Poller) ScanExisting(onCandidate func(path string)) error {
 		if !isMediaFile(path) {
 			return nil
 		}
+		if onStartup != nil {
+			onStartup(path)
+		}
 		p.track(path, info.Size(), info.ModTime())
 		return nil
 	})
@@ -169,16 +175,25 @@ func (p *Poller) ScanExisting(onCandidate func(path string)) error {
 // Run starts the watch loop. It blocks until ctx is cancelled. It uses
 // fsnotify to watch for new/changed files, falling back to polling every
 // pollInterval if fsnotify setup fails.
-func (p *Poller) Run(ctx context.Context, onCandidate func(string), pollInterval time.Duration) error {
+//
+// onStartup, when non-nil, receives every file from the initial tree
+// walk synchronously — the startup census sink (ADR 0009) — and
+// onStartupDone fires once that walk has finished, so the caller can
+// record that the census ran. Both are nil in normal operation; the
+// poller itself stays free of census policy.
+func (p *Poller) Run(ctx context.Context, onCandidate func(string), onStartup func(string), onStartupDone func(), pollInterval time.Duration) error {
 	// First scan existing files.
 	p.mu.Lock()
 	p.onCandidate = onCandidate
 	cb := p.onCandidate
 	p.mu.Unlock()
 	if cb != nil {
-		if err := p.ScanExisting(cb); err != nil {
+		if err := p.ScanExisting(cb, onStartup); err != nil {
 			log.Printf("initial scan failed: %v", err)
 		}
+	}
+	if onStartupDone != nil {
+		onStartupDone()
 	}
 
 	// Try fsnotify.

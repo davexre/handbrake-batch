@@ -215,7 +215,7 @@ func TestQueueFrameListsAwaitingSources(t *testing.T) {
 	// Discovery: the poller's stability clock is the awaiting surface
 	// (issue #18) — a newly arrived file shows with its countdown to
 	// eligibility, instead of sitting in a mystery section.
-	if err := pllr.ScanExisting(nil); err != nil {
+	if err := pllr.ScanExisting(nil, nil); err != nil {
 		t.Fatalf("ScanExisting: %v", err)
 	}
 
@@ -719,4 +719,45 @@ func TestForgetCommand(t *testing.T) {
 		t.Fatalf("forget of a running job = %d, want 409 (Cancel's territory)", resp.StatusCode)
 	}
 	_ = running
+}
+
+// The startup-skip family is parked-class but must never render as a
+// parked row (ADR 0009): the frame splits the parked set at the
+// display boundary, so the dashboard gets its own blue list and
+// count, and the skipped counter stays the oracle's telemetry.
+func TestQueueFrameSplitsStartupSkipsFromParked(t *testing.T) {
+	ts, q, _, _, input, output, _, _ := newServer(t)
+
+	source := filepath.Join(input, "census.mkv")
+	q.RestoreStartupSkipped(source, filepath.Join(output, ".processing", "census.m4v"), "census.mkv", "skipped at startup")
+	// A genuinely parked job rides the same map; it must stay a
+	// parked row.
+	parked := filepath.Join(input, "failed.mkv")
+	q.RestoreHeld(parked, filepath.Join(output, ".processing", "failed.m4v"), "failed.mkv", 1, "held by operator")
+
+	var f frame
+	getJSON(t, ts.URL+"/api/queue", &f)
+	if f.Counts.Parked != 1 || len(f.Parked) != 1 || f.Parked[0].SourcePath != parked {
+		t.Fatalf("parked = %+v (count %d), want only the held job", f.Parked, f.Counts.Parked)
+	}
+	if f.Counts.StartupSkipped != 1 || len(f.StartupSkipped) != 1 {
+		t.Fatalf("startup_skipped = %+v (count %d), want the census entry", f.StartupSkipped, f.Counts.StartupSkipped)
+	}
+	if f.StartupSkipped[0].SourcePath != source || f.StartupSkipped[0].LastError != "skipped at startup" {
+		t.Fatalf("startup-skipped view = %+v", f.StartupSkipped[0])
+	}
+
+	// Re-arm releases a startup skip like any parked job — the
+	// reconsideration lever (ADR 0009), no new command needed.
+	var status map[string]string
+	if resp := postJSON(t, ts.URL+"/api/rearm", `{"source_path":"`+source+`"}`, &status); resp.StatusCode != http.StatusOK {
+		t.Fatalf("rearm = %d %v, want 200", resp.StatusCode, status)
+	}
+	getJSON(t, ts.URL+"/api/queue", &f)
+	if f.Counts.StartupSkipped != 0 {
+		t.Fatalf("startup_skipped after re-arm = %d, want 0", f.Counts.StartupSkipped)
+	}
+	if job := q.Dequeue(); job == nil || job.StartupSkip {
+		t.Fatalf("re-arm did not requeue the census job cleanly: %+v", job)
+	}
 }

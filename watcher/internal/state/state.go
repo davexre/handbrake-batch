@@ -23,6 +23,13 @@ type FailureRecord struct {
 	// only an explicit Re-arm clears it, which removes the sidecar
 	// entirely. Additive: pre-existing sidecars read as unheld.
 	Held bool `json:"held,omitempty"`
+	// StartupSkipped marks a Startup skip (ADR 0009): the file was
+	// present at the census that ran when SKIP_EXISTING_ON_START
+	// first activated, and is durably ignored — restored as skipped
+	// at every startup, released by Re-arm or a source change, both
+	// of which remove the sidecar. Additive like Held: pre-existing
+	// sidecars read as a plain failure record.
+	StartupSkipped bool `json:"startup_skipped,omitempty"`
 }
 
 // SidecarPath returns the .failed sidecar path for a given output path.
