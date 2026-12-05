@@ -83,15 +83,19 @@ echo "== build =="
 
 echo "== phase 1: census marks the pre-existing tree =="
 printf 'old-library-a' > "$IN/census_a.mkv"
-printf 'old-library-b' > "$IN/census_b.mkv"
+# Nested, like a real library: its sidecar lands in a mirrored output
+# subdirectory that a fresh tree does not have — the blind spot that
+# survived every gate until the first real soak (ADR 0009).
+mkdir -p "$IN/Show/Season 01"
+printf 'old-library-b' > "$IN/Show/Season 01/census_b.mkv"
 run_watcher "$TMP/run1.log"
 wait_for 'curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:$API/api/queue" | grep -q 200 && echo yes || echo no' "API to serve /api/queue"
 wait_for '[ -e "$OUT/.startup-skip.done" ] && echo yes || echo no' "census marker"
 [ "$(invocations)" = "0" ] || { echo "FAIL: census encoded something (invocations=$(invocations))"; exit 1; }
-for f in census_a census_b; do
-  grep -q '"startup_skipped": *true' "$OUT/$f.m4v.failed" \
-    || { echo "FAIL: no startup-skip sidecar for $f"; cat "$OUT/$f.m4v.failed" 2>/dev/null; exit 1; }
-done
+grep -q '"startup_skipped": *true' "$OUT/census_a.m4v.failed" \
+  || { echo "FAIL: no startup-skip sidecar for census_a"; cat "$OUT/census_a.m4v.failed" 2>/dev/null; exit 1; }
+grep -q '"startup_skipped": *true' "$OUT/Show/Season 01/census_b.m4v.failed" \
+  || { echo "FAIL: no startup-skip sidecar for the nested census_b"; cat "$OUT/Show/Season 01/census_b.m4v.failed" 2>/dev/null; exit 1; }
 frame | grep -q '"startup_skipped":2' \
   || { echo "FAIL: blue list count"; frame; exit 1; }
 frame | grep -q '"skipped":0' \
@@ -124,11 +128,11 @@ frame | grep -q '"startup_skipped":1' || { echo "FAIL: blue list after re-arm"; 
 echo "phase4: re-arm encoded the file, cleared its sidecar (invocations=$(invocations))"
 
 echo "== phase 5: a source change re-arms the last skip =="
-printf 'old-library-b-upgraded' > "$IN/census_b.mkv"
-touch "$IN/census_b.mkv"
+printf 'old-library-b-upgraded' > "$IN/Show/Season 01/census_b.mkv"
+touch "$IN/Show/Season 01/census_b.mkv"
 wait_for '[ "$(invocations)" -ge 3 ] && echo yes || echo no' "changed census source to re-arm"
 wait_for 'frame | grep -q "\"startup_skipped\":0" && echo yes || echo no' "blue list to empty"
-[ -e "$OUT/census_b.m4v.failed" ] && { echo "FAIL: re-arm left the sidecar behind"; exit 1; }
+[ -e "$OUT/Show/Season 01/census_b.m4v.failed" ] && { echo "FAIL: re-arm left the sidecar behind"; exit 1; }
 kill -TERM $WPID; wait $WPID 2>/dev/null || true
 echo "phase5: source change re-armed and encoded (invocations=$(invocations))"
 

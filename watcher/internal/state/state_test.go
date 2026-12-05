@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -162,5 +163,38 @@ func TestStartupSkippedRoundTripsAndOmitsWhenFalse(t *testing.T) {
 	}
 	if bytes.Contains(data, []byte("startup_skipped")) {
 		t.Errorf("non-skipped sidecar gained a startup key: %s", data)
+	}
+}
+
+// A sidecar's parent directory may not exist yet: a fresh output tree
+// has no mirrored subdirectories until something writes there, and
+// the census or the Hold command can be the first writer for a
+// nested file. Save owns the parent's existence (the census-marking
+// failure that made issue #38's soak encode the whole tree).
+func TestSaveCreatesMissingParentDirectory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "The Chosen", "Season 06", "E01.m4v.failed")
+	rec := &FailureRecord{SourcePath: "/input/The Chosen/Season 06/E01.mkv", StartupSkipped: true}
+	if err := Save(path, rec); err != nil {
+		t.Fatalf("Save into a fresh nested tree: %v", err)
+	}
+	got, err := Load(path)
+	if err != nil || !got.StartupSkipped {
+		t.Fatalf("round-trip through the created directory: %+v err=%v", got, err)
+	}
+	// The group-writable contract is a umask-002 statement (main sets
+	// it, mirroring hbbatch); only under that umask does a 0o775
+	// request survive. Run the check the way the watcher runs.
+	prev := syscall.Umask(0o002)
+	defer syscall.Umask(prev)
+	dir := t.TempDir()
+	if err := Save(filepath.Join(dir, "nested", "b.m4v.failed"), rec); err != nil {
+		t.Fatalf("Save under the watcher umask: %v", err)
+	}
+	info, err := os.Stat(filepath.Join(dir, "nested"))
+	if err != nil {
+		t.Fatalf("created directory missing: %v", err)
+	}
+	if info.Mode().Perm()&0o020 == 0 {
+		t.Errorf("created directory is not group-writable (umask-002 contract): mode=%v", info.Mode())
 	}
 }

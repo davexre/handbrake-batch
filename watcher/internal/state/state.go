@@ -2,6 +2,7 @@ package state
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"fmt"
 	"os"
 	"time"
@@ -51,7 +52,18 @@ func Load(path string) (*FailureRecord, error) {
 }
 
 // Save writes a .failed sidecar file atomically (write temp, rename).
+// The sidecar's parent directory is created first: sidecars live next
+// to the *final* output path, and a fresh output tree has no mirrored
+// subdirectories until something writes there — the census and the
+// Hold command can be the first writers for a nested file, and their
+// durability must not depend on an encode having run first (the
+// census-marking failure that made issue #38's soak encode the whole
+// tree). 0o775 matches the encode path's MkdirAll and the umask-002
+// group-writable contract.
 func Save(path string, rec *FailureRecord) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o775); err != nil {
+		return err
+	}
 	data, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return err

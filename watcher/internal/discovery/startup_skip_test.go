@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"handbrake-batch/watcher/internal/journal"
+	"handbrake-batch/watcher/internal/queue"
 	"handbrake-batch/watcher/internal/state"
 )
 
@@ -195,5 +196,40 @@ func TestStartupCensusMarkerOnceNess(t *testing.T) {
 	}
 	if _, err := os.Stat(StartupCensusMarkerPath(out)); err != nil {
 		t.Errorf("marker missing at %s: %v", StartupCensusMarkerPath(out), err)
+	}
+}
+
+// The blind spot that survived every gate until the real soak: a
+// nested file's sidecar lives in a mirrored output subdirectory that
+// a fresh tree does not have, and nothing but an encode ever created
+// those directories. The census must mark nested files — Save owns
+// the parent's existence now.
+func TestCensusMarksNestedPathsInFreshTree(t *testing.T) {
+	input, output, processing := t.TempDir(), t.TempDir(), t.TempDir()
+	jrnl, err := journal.Open(filepath.Join(output, ".history.jsonl"), 100)
+	if err != nil {
+		t.Fatalf("journal.Open: %v", err)
+	}
+	q := queue.NewQueue()
+	p := New(input, output, processing, maxAttempts, jrnl, q)
+
+	source := filepath.Join(input, "The Chosen", "Season 06", "E01.mkv")
+	if err := os.MkdirAll(filepath.Dir(source), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	p.OnStartupCensus(source)
+
+	sidecar := filepath.Join(output, "The Chosen", "Season 06", "E01.m4v.failed")
+	rec, err := state.Load(sidecar)
+	if err != nil || !rec.StartupSkipped {
+		t.Fatalf("nested census mark = %+v err=%v — the sidecar must land in the mirrored subdirectory", rec, err)
+	}
+	_, parked := q.Snapshot()
+	if len(parked) != 1 || !parked[0].StartupSkip {
+		t.Fatalf("queue = %+v, want the nested file parked as startup-skipped", parked)
 	}
 }
