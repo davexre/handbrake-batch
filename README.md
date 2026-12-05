@@ -297,6 +297,7 @@ services:
       - HAND_BRAKE=/usr/local/bin/HandBrakeCLI
       - FFPROBE=/usr/bin/ffprobe
       - DRY_RUN=0
+      - SKIP_EXISTING_ON_START=0
       - MAX_JOBS=2
       - STABILITY_SECONDS=60
       - MAX_ATTEMPTS=5
