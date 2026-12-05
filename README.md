@@ -34,6 +34,27 @@ optional GPU (VAAPI via `/dev/dri`) with a build arg.
    source file change re-arms a parked or failed job: fresh encode, fresh
    attempt budget, sidecar cleared.
 
+## Startup skip
+
+A deployment can point at an input tree that is already full. With
+`SKIP_EXISTING_ON_START=1`, the startup that first sees the option
+active runs a one-time census (ADR 0009): files already in the tree
+are **durably recorded as skipped** and shown in the dashboard's blue
+*Skipped at startup* section — never encoded, on this or any later
+restart — while only files that arrive or change afterwards are
+processed normally. A skipped file is released two ways: change its
+source (a Sonarr upgrade re-arms it like any parked job), or press
+Re-arm in the dashboard to encode it after all.
+
+The census honors everything durable it finds: held jobs stay held,
+unspent failure budgets re-queue, and files whose outputs are already
+journaled keep their own skip — the census only marks files that
+would otherwise have started work. It runs once per option
+activation, recorded by a marker at `<output>/.startup-skip.done`
+(deleting the marker re-arms the census deliberately), so files that
+arrive while the watcher is down are processed normally at the next
+restart.
+
 ## Durable state and restarts
 
 Queue state survives container restarts (see `docs/adr/0002`):
@@ -66,7 +87,7 @@ with auth, or firewall rules).
 | Route | What it does |
 |---|---|
 | `GET /` | The dashboard: one embedded page, no build tooling |
-| `GET /api/queue` | Queue snapshot: paused flag, counts (queued / running / awaiting / parked / skipped), running jobs with live progress, sources awaiting stability — newly arrived and still copying, or changed since last seen — queued and parked jobs |
+| `GET /api/queue` | Queue snapshot: paused flag, counts (queued / running / awaiting / parked / startup-skipped / skipped), running jobs with live progress, sources awaiting stability — newly arrived and still copying, or changed since last seen — queued, parked, and startup-skipped jobs |
 | `GET /api/progress` | The same snapshot streamed over Server-Sent Events, one frame per second |
 | `GET /api/history?limit=20` | Recent completions from the journal with encode durations and their rolling average (limit capped at 100) |
 | `POST /api/pause` / `POST /api/resume` | Queue commands: workers finish in-flight encodes, then start nothing new. Pause is **not** remembered across restarts |
@@ -197,6 +218,7 @@ keys mirror the env var names; env vars take precedence.
 | `SHUTDOWN_GRACE` | `300` | Seconds to let in-flight encode finish on SIGTERM |
 | `POLL_INTERVAL` | `5s` | Fallback poll interval (fsnotify primary) |
 | `HISTORY_MAX_ENTRIES` | `10000` | Completion journal cap (`<output>/.history.jsonl`); oldest pruned first |
+| `SKIP_EXISTING_ON_START` | `0` | `1` = at this startup (if the census hasn't run yet), files already in the input tree are durably recorded as skipped instead of processed; only files that arrive or change afterwards are handled (ADR 0009) |
 | `API_PORT` | `8080` | Dashboard + HTTP API listen port (no auth; LAN-only) |
 
 ## Sonarr quality upgrades
@@ -415,6 +437,14 @@ re-encode):
 
 ```bash
 scripts/smoke-web-ui.sh
+```
+
+Process-level smoke test for the startup-skip census (fake binaries,
+fresh phases: census, restart, a new arrival, Re-arm, a source
+change):
+
+```bash
+scripts/smoke-startup-skip.sh
 ```
 
 No `Makefile` in v1 — `docker compose` is the primary interface.

@@ -25,6 +25,11 @@ type Job struct {
 	Attempts     int
 	LastError    string
 	CreatedAt    int64 // unix nanoseconds
+	// StartupSkip marks a job restored from a startup_skipped sidecar
+	// (ADR 0009): parked-class — never dequeued, re-armable — but
+	// displayed as its own blue list, never mixed into the parked
+	// rows. Held rides the parked family the same way.
+	StartupSkip bool
 	// EnqueueSeq orders the pending jobs (ADR 0004): stamped when a job
 	// enters the ready set as a fresh cycle — new, re-armed, restored —
 	// and preserved across plain rediscovery, which is the same cycle.
@@ -69,6 +74,7 @@ func (q *Queue) Enqueue(sourcePath, outputPath, relativePath string, reset bool)
 		if reset {
 			existing.Attempts = 0
 			existing.LastError = ""
+			existing.StartupSkip = false
 			existing.Status = StatusPending
 			q.stampLocked(existing) // a fresh cycle appends (ADR 0004)
 		}
@@ -80,6 +86,7 @@ func (q *Queue) Enqueue(sourcePath, outputPath, relativePath string, reset bool)
 		if reset {
 			existing.Attempts = 0
 			existing.LastError = ""
+			existing.StartupSkip = false
 			existing.Status = StatusPending
 			q.ready[sourcePath] = existing
 			delete(q.parked, sourcePath)
@@ -233,6 +240,31 @@ func (q *Queue) RestoreHeld(sourcePath, outputPath, relativePath string, attempt
 	q.parked[sourcePath] = job
 }
 
+// RestoreStartupSkipped seeds a startup-skipped job at census or
+// discovery time (ADR 0009): parked-class — never dequeued, never
+// retried, released by Rearm or a source change. Jobs already known
+// to the queue are left untouched, like every restore.
+func (q *Queue) RestoreStartupSkipped(sourcePath, outputPath, relativePath, note string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if _, ok := q.ready[sourcePath]; ok {
+		return
+	}
+	if _, ok := q.parked[sourcePath]; ok {
+		return
+	}
+	q.parked[sourcePath] = &Job{
+		SourcePath:   sourcePath,
+		OutputPath:   outputPath,
+		RelativePath: relativePath,
+		Status:       StatusParked,
+		LastError:    note,
+		StartupSkip:  true,
+		CreatedAt:    nowNano(),
+	}
+}
+
 // Rearm moves a parked job back to the ready set with a fresh attempt count.
 func (q *Queue) Rearm(sourcePath string) bool {
 	q.mu.Lock()
@@ -244,6 +276,7 @@ func (q *Queue) Rearm(sourcePath string) bool {
 	}
 	job.Attempts = 0
 	job.LastError = ""
+	job.StartupSkip = false
 	job.Status = StatusPending
 	q.stampLocked(job) // a fresh cycle appends (ADR 0004)
 	q.ready[sourcePath] = job

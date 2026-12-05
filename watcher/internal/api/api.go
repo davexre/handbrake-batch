@@ -109,14 +109,23 @@ type frame struct {
 	Awaiting []awaitingView `json:"awaiting"`
 	Queued   []jobView      `json:"queued"`
 	Parked   []jobView      `json:"parked"`
+	// StartupSkipped is the startup-skip list (ADR 0009): files the
+	// census recorded, parked-class but deliberately its own section —
+	// the operator asked to see them distinctly, not mixed into the
+	// parked rows. Re-arm releases an entry.
+	StartupSkipped []jobView `json:"startup_skipped"`
 }
 
 type counts struct {
-	Queued   int   `json:"queued"`
-	Running  int   `json:"running"`
-	Awaiting int   `json:"awaiting"`
-	Parked   int   `json:"parked"`
-	Skipped  int64 `json:"skipped"`
+	Queued   int `json:"queued"`
+	Running  int `json:"running"`
+	Awaiting int `json:"awaiting"`
+	Parked   int `json:"parked"`
+	// StartupSkipped counts the startup-skip list (ADR 0009). The
+	// skipped counter below stays the oracle's own telemetry — a
+	// census mark never touches it.
+	StartupSkipped int   `json:"startup_skipped"`
+	Skipped        int64 `json:"skipped"`
 }
 
 // awaitingView is a discovered source inside its stability window. It
@@ -159,12 +168,13 @@ type jobView struct {
 func (s *Server) frame() frame {
 	ready, parked := s.deps.Queue.Snapshot()
 	f := frame{
-		Paused:   s.deps.Queue.Paused(),
-		Counts:   counts{Skipped: s.deps.Planner.SkipCount()},
-		Running:  []runView{},
-		Awaiting: []awaitingView{},
-		Queued:   []jobView{},
-		Parked:   []jobView{},
+		Paused:         s.deps.Queue.Paused(),
+		Counts:         counts{Skipped: s.deps.Planner.SkipCount()},
+		Running:        []runView{},
+		Awaiting:       []awaitingView{},
+		Queued:         []jobView{},
+		Parked:         []jobView{},
+		StartupSkipped: []jobView{},
 	}
 
 	for _, entry := range s.deps.Inflight.Snapshot() {
@@ -215,20 +225,30 @@ func (s *Server) frame() frame {
 		})
 	}
 	for _, job := range parked {
-		f.Parked = append(f.Parked, jobView{
+		view := jobView{
 			SourcePath: job.SourcePath,
 			Attempts:   job.Attempts,
 			LastError:  job.LastError,
 			CreatedAt:  job.CreatedAt / int64(time.Second),
-		})
+		}
+		// The parked family splits at the display boundary (ADR 0009):
+		// a startup skip rides the parked set but is the operator's
+		// own blue section, never a failure row.
+		if job.StartupSkip {
+			f.StartupSkipped = append(f.StartupSkipped, view)
+			continue
+		}
+		f.Parked = append(f.Parked, view)
 	}
 
 	f.Counts.Queued = len(f.Queued)
 	f.Counts.Running = len(f.Running)
 	f.Counts.Awaiting = len(f.Awaiting)
 	f.Counts.Parked = len(f.Parked)
+	f.Counts.StartupSkipped = len(f.StartupSkipped)
 	sort.Slice(f.Running, func(i, j int) bool { return f.Running[i].SourcePath < f.Running[j].SourcePath })
 	sort.Slice(f.Parked, func(i, j int) bool { return f.Parked[i].SourcePath < f.Parked[j].SourcePath })
+	sort.Slice(f.StartupSkipped, func(i, j int) bool { return f.StartupSkipped[i].SourcePath < f.StartupSkipped[j].SourcePath })
 	// Awaiting was sorted above; queued was built in seq order.
 	return f
 }

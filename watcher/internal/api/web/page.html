@@ -8,7 +8,7 @@
   :root {
     --bg: #14171c; --panel: #1d2129; --line: #2c323d;
     --text: #d7dce3; --dim: #8a93a3; --accent: #4f9cf9;
-    --ok: #3fbf6f; --warn: #e0a83a; --bad: #d9634f;
+    --ok: #3fbf6f; --warn: #e0a83a; --bad: #d9634f; --info: #58a6ff;
   }
   * { box-sizing: border-box; }
   body {
@@ -50,6 +50,7 @@
   .name { font-weight: 500; word-break: break-all; }
   .meta { color: var(--dim); font-size: 12.5px; word-break: break-all; }
   .err { color: var(--bad); font-size: 12.5px; word-break: break-all; }
+  .note { color: var(--info); font-size: 12.5px; word-break: break-all; }
   .bar {
     flex: 1; height: 8px; background: var(--bg); border-radius: 4px;
     overflow: hidden; border: 1px solid var(--line);
@@ -78,6 +79,7 @@
     <span class="count"><span class="label">running</span> <b id="c-running">0</b></span>
     <span class="count"><span class="label">awaiting</span> <b id="c-awaiting">0</b></span>
     <span class="count"><span class="label">parked</span> <b id="c-parked">0</b></span>
+    <span class="count"><span class="label">startup</span> <b id="c-startup">0</b></span>
     <span class="count"><span class="label">skipped</span> <b id="c-skipped">0</b></span>
   </div>
   <span class="spacer"></span>
@@ -100,6 +102,10 @@
   <section>
     <h2>Parked</h2>
     <ul id="parked"><li class="empty">nothing parked</li></ul>
+  </section>
+  <section>
+    <h2>Skipped at startup</h2>
+    <ul id="startup-skipped"><li class="empty">no startup skips</li></ul>
   </section>
   <section>
     <h2>Recent completions <span class="meta" id="avg"></span></h2>
@@ -221,6 +227,7 @@ function render(f) {
   $("c-running").textContent = f.counts.running;
   $("c-awaiting").textContent = f.counts.awaiting;
   $("c-parked").textContent = f.counts.parked;
+  $("c-startup").textContent = f.counts.startup_skipped;
   $("c-skipped").textContent = f.counts.skipped;
 
   const btn = $("pause-btn");
@@ -269,6 +276,18 @@ function render(f) {
       <button title="Drop the cycle; keep the existing output" data-cmd="forget" data-path="${esc(j.source_path)}">Forget</button>
     </div>${j.last_error ? `<div class="err">${esc(j.last_error)}</div>` : ""}</li>`).join("")
     : '<li class="empty">nothing parked</li>');
+
+  // Files the startup census passed over (ADR 0009): durably skipped,
+  // their own blue list — never mixed into the failure rows above.
+  // Re-arm releases one; a source change re-arms it by itself.
+  setHTML($("startup-skipped"), f.startup_skipped.length ? f.startup_skipped.map(j => `
+    <li><div class="row">
+      <span class="name">${esc(base(j.source_path))}</span>
+      <span class="note">skipped at startup</span>
+      <span class="spacer"></span>
+      <button title="Encode it after all" data-cmd="rearm" data-path="${esc(j.source_path)}">Re-arm</button>
+    </div></li>`).join("")
+    : '<li class="empty">no startup skips</li>');
 }
 
 async function loadHistory() {

@@ -38,6 +38,13 @@ type Config struct {
 	// APIPort is the dashboard + HTTP API listen port (ADR 0003).
 	// No auth by decision: the LAN is the trust boundary.
 	APIPort int
+	// SkipExistingOnStart activates the startup-skip census at the
+	// startup where it first appears (ADR 0009): files present in the
+	// input tree at that moment are durably recorded as skipped —
+	// held, failed, and already-journaled files are honored — and
+	// only files that arrive or change afterwards are processed. The
+	// census runs once per activation (a marker records it ran).
+	SkipExistingOnStart bool
 }
 
 var defaults = map[string]string{
@@ -108,24 +115,25 @@ func envDuration(key string, def time.Duration) time.Duration {
 // vars are ignored.
 func Load() (*Config, error) {
 	cfg := &Config{
-		InputDir:          envOrDefault("INPUT_DIR"),
-		OutputDir:         envOrDefault("OUTPUT_DIR"),
-		ConfigDir:         envOrDefault("CONFIG_DIR"),
-		PresetFile:        envOrDefault("PRESET_FILE"),
-		PresetName:        envOrDefault("PRESET_NAME"),
-		HandBrake:         envOrDefault("HAND_BRAKE"),
-		FFProbe:           envOrDefault("FFPROBE"),
-		DryRun:            envBool("DRY_RUN"),
-		MaxJobs:           envInt("MAX_JOBS", 1),
-		StabilitySec:      envInt("STABILITY_SECONDS", 60),
-		MaxAttempts:       envInt("MAX_ATTEMPTS", 5),
-		ShutdownGrace:     envDuration("SHUTDOWN_GRACE", 300*time.Second),
-		PollInterval:      envDuration("POLL_INTERVAL", 5*time.Second),
-		DebounceMs:        envInt("DEBOUNCE_MS", 500),
-		PUID:              envInt("PUID", 1000),
-		PGID:              envInt("PGID", 1000),
-		HistoryMaxEntries: envInt("HISTORY_MAX_ENTRIES", journal.DefaultMaxEntries),
-		APIPort:           envInt("API_PORT", 8080),
+		InputDir:            envOrDefault("INPUT_DIR"),
+		OutputDir:           envOrDefault("OUTPUT_DIR"),
+		ConfigDir:           envOrDefault("CONFIG_DIR"),
+		PresetFile:          envOrDefault("PRESET_FILE"),
+		PresetName:          envOrDefault("PRESET_NAME"),
+		HandBrake:           envOrDefault("HAND_BRAKE"),
+		FFProbe:             envOrDefault("FFPROBE"),
+		DryRun:              envBool("DRY_RUN"),
+		MaxJobs:             envInt("MAX_JOBS", 1),
+		StabilitySec:        envInt("STABILITY_SECONDS", 60),
+		MaxAttempts:         envInt("MAX_ATTEMPTS", 5),
+		ShutdownGrace:       envDuration("SHUTDOWN_GRACE", 300*time.Second),
+		PollInterval:        envDuration("POLL_INTERVAL", 5*time.Second),
+		DebounceMs:          envInt("DEBOUNCE_MS", 500),
+		PUID:                envInt("PUID", 1000),
+		PGID:                envInt("PGID", 1000),
+		HistoryMaxEntries:   envInt("HISTORY_MAX_ENTRIES", journal.DefaultMaxEntries),
+		APIPort:             envInt("API_PORT", 8080),
+		SkipExistingOnStart: envBool("SKIP_EXISTING_ON_START"),
 	}
 
 	// Apply config.json overrides only for env vars that are not explicitly
@@ -159,6 +167,11 @@ func jsonKeys() []flatOverride {
 		{"FFPROBE", func(c *Config, v string) error { c.FFProbe = v; return nil }},
 		{"DRY_RUN", func(c *Config, v string) error {
 			c.DryRun = strings.ToLower(strings.TrimSpace(v)) == "1" ||
+				strings.ToLower(strings.TrimSpace(v)) == "true"
+			return nil
+		}},
+		{"SKIP_EXISTING_ON_START", func(c *Config, v string) error {
+			c.SkipExistingOnStart = strings.ToLower(strings.TrimSpace(v)) == "1" ||
 				strings.ToLower(strings.TrimSpace(v)) == "true"
 			return nil
 		}},

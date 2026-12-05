@@ -500,3 +500,47 @@ func TestRemoveDropsPendingAndParkedRefusesRunning(t *testing.T) {
 		t.Error("Remove accepted an unknown source")
 	}
 }
+
+// The startup-skip family (ADR 0009): restore parks with the flag —
+// never dequeued — and both release paths (Rearm, and a reset
+// Enqueue, which is what a source-change re-arm drives) clear it, so
+// a released job can never display as skipped again.
+func TestRestoreStartupSkippedParksAndReleases(t *testing.T) {
+	q := NewQueue()
+
+	q.RestoreStartupSkipped("/in/a.mkv", "/out/.processing/a.m4v", "a.mkv", "skipped at startup")
+	if job := q.Dequeue(); job != nil {
+		t.Fatalf("a startup-skipped job was dequeued: %+v", job)
+	}
+	ready, parked := q.Snapshot()
+	if len(ready) != 0 {
+		t.Fatalf("startup skip landed in the ready set: %+v", ready)
+	}
+	if len(parked) != 1 || !parked[0].StartupSkip || parked[0].LastError != "skipped at startup" {
+		t.Fatalf("parked = %+v, want one startup-skipped entry", parked)
+	}
+
+	if !q.Rearm("/in/a.mkv") {
+		t.Fatal("Re-arm must release a startup-skipped job")
+	}
+	ready, parked = q.Snapshot()
+	if len(parked) != 0 {
+		t.Fatalf("re-arm left a startup-skipped entry parked: %+v", parked)
+	}
+	job := q.Dequeue()
+	if job == nil {
+		t.Fatal("re-arm did not requeue the job")
+	}
+	if job.StartupSkip {
+		t.Error("the startup-skip flag survived Re-arm")
+	}
+
+	// The reset-Enqueue path (source change) clears the flag too.
+	q2 := NewQueue()
+	q2.RestoreStartupSkipped("/in/b.mkv", "/out/.processing/b.m4v", "b.mkv", "skipped at startup")
+	q2.Enqueue("/in/b.mkv", "/out/.processing/b.m4v", "b.mkv", true)
+	job = q2.Dequeue()
+	if job == nil || job.StartupSkip {
+		t.Fatalf("reset enqueue did not clear the flag: %+v", job)
+	}
+}

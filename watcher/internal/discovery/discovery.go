@@ -6,6 +6,10 @@
 //	            the operator said "do not encode this until I say," and
 //	            no skip, re-arm, or budget rule may release it; only an
 //	            explicit Re-arm does
+//	startup-skip a startup_skipped sidecar (ADR 0009) → restore into
+//	            the startup-skip list and stop: the operator passed
+//	            over this file at the option's census; Re-arm or a
+//	            source change releases it, both clearing the sidecar
 //	skip        final output exists and the journal's recorded source
 //	            fingerprint matches → already encoded, do nothing
 //	inferred    final output exists but no journal entry (encoded before
@@ -163,6 +167,22 @@ func (p *Planner) OnStable(sourcePath string) {
 	if rec, err := state.Load(state.SidecarPath(final)); err == nil && rec.Held {
 		p.queue.RestoreHeld(sourcePath, processing, rel, rec.Attempts, rec.LastError)
 		log.Printf("restored held job (an explicit Re-arm releases it): file=%s attempts=%d", sourcePath, rec.Attempts)
+		return
+	}
+
+	// A startup skip is durable by design (ADR 0009): the sidecar says
+	// the operator passed over this file at the option's census, so
+	// restore it to the startup-skip list and stop. It sits above the
+	// journal oracle because a journaled mismatch would otherwise
+	// re-arm the file into work at every rediscovery, and above the
+	// failure restore because the record is not a failure budget.
+	// Unlike a hold, a source change releases it: the re-arm mark was
+	// consumed above, and rearm==true falls through to the re-arm
+	// branch below, which clears this sidecar — "files that change
+	// after we start up" are handled normally. The dashboard's Re-arm
+	// releases one deliberately.
+	if rec, err := state.Load(state.SidecarPath(final)); err == nil && rec.StartupSkipped && !rearm {
+		p.queue.RestoreStartupSkipped(sourcePath, processing, rel, "skipped at startup")
 		return
 	}
 
