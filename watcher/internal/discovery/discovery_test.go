@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"handbrake-batch/watcher/internal/config"
 	"handbrake-batch/watcher/internal/journal"
 	"handbrake-batch/watcher/internal/queue"
 	"handbrake-batch/watcher/internal/state"
@@ -444,4 +445,127 @@ func TestHoldBlocksRearm(t *testing.T) {
 			t.Errorf("SkipCount = %d, want 0", got)
 		}
 	})
+}
+
+// mappedFixture wires a planner whose Paths carry OUTPUT_MAPPINGS
+// rules (ADR 0010), over the operator's issue #40 example:
+// input/movies/* -> output/Movies/*. Returns the staging tree too, so
+// tests can assert exact paths.
+func mappedFixture(t *testing.T, specs ...config.OutputMappingSpec) (*Planner, *queue.Queue, *journal.Journal, string, string, string) {
+	t.Helper()
+	input, output, processing := t.TempDir(), t.TempDir(), t.TempDir()
+	jrnl, err := journal.Open(filepath.Join(output, ".history.jsonl"), 100)
+	if err != nil {
+		t.Fatalf("journal.Open: %v", err)
+	}
+	q := queue.NewQueue()
+	paths := NewPaths(input, output, processing)
+	if len(specs) > 0 {
+		m, err := NewOutputMapping(specs)
+		if err != nil {
+			t.Fatalf("NewOutputMapping: %v", err)
+		}
+		paths.SetMapping(m)
+	}
+	p := New(paths, maxAttempts, jrnl, q)
+
+	source := filepath.Join(input, "movies", "Night.mkv")
+	if err := os.MkdirAll(filepath.Dir(source), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p, q, jrnl, source, filepath.Join(output, "Movies", "Night.m4v"), processing
+}
+
+// Every durable-state branch keys on the MAPPED final path (ADR 0010):
+// the enqueue carries the mapped staging path and the input-relative
+// display path; the inferred-completion bootstrap records at the
+// mapped key; the skip oracle finds it there.
+func TestOnStableClassifiesThroughMapping(t *testing.T) {
+	p, q, jrnl, source, mappedFinal, processing := mappedFixture(t,
+		config.OutputMappingSpec{Match: "^movies/", Replace: "Movies/"},
+	)
+
+	// Fresh: enqueued with the mapped staging path, rel stays
+	// input-relative (the queue and the dashboard never see the
+	// rewrite).
+	p.OnStable(source)
+	job := q.Dequeue()
+	if job == nil {
+		t.Fatal("mapped source was not enqueued")
+	}
+	if want := "movies/Night.mkv"; job.RelativePath != want {
+		t.Errorf("RelativePath = %q, want the input-relative %q", job.RelativePath, want)
+	}
+	if want := filepath.Join(processing, "Movies", "Night.m4v"); job.OutputPath != want {
+		t.Errorf("OutputPath = %q, want the mapped staging path %q", job.OutputPath, want)
+	}
+
+	// Inferred completion: the output already sits at the MAPPED final
+	// with no journal entry — the bootstrap records the inferred
+	// completion at the mapped key and skips.
+	if err := os.MkdirAll(filepath.Dir(mappedFinal), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mappedFinal, []byte("encoded"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p.OnStable(source)
+	if job := q.Dequeue(); job != nil {
+		t.Fatalf("inferred completion did not skip: job enqueued (%+v)", job)
+	}
+	rec, ok := jrnl.Get(mappedFinal)
+	if !ok {
+		t.Fatal("no inferred completion recorded at the mapped final path")
+	}
+	if rec.Witnessed {
+		t.Error("bootstrap entry must be inferred, not witnessed")
+	}
+	if rec.OutputPath != mappedFinal {
+		t.Errorf("journal key = %q, want the mapped %q", rec.OutputPath, mappedFinal)
+	}
+
+	// The second report skips via the recorded entry — the oracle works
+	// through the mapping exactly as it does through the mirror.
+	p.OnStable(source)
+	if job := q.Dequeue(); job != nil {
+		t.Fatalf("mapped skip failed: job enqueued (%+v)", job)
+	}
+}
+
+// A rule whose result escapes the output tree (empty, absolute, "..")
+// refuses the file before any state is written: no enqueue, no
+// journal entry, no sidecar (ADR 0010's apply-time guard — a $1
+// capture can build these, so the guard runs per file).
+func TestOnStableRefusesUnmappable(t *testing.T) {
+	p, q, jrnl, source, mappedFinal, _ := mappedFixture(t,
+		config.OutputMappingSpec{Match: `^(.*)\.mkv`, Replace: `../$1.mkv`},
+	)
+	mirrorFinal := filepath.Join(filepath.Dir(filepath.Dir(mappedFinal)), "movies", "Night.m4v")
+
+	p.OnStable(source)
+	if job := q.Dequeue(); job != nil {
+		t.Fatalf("unmappable source enqueued: %+v", job)
+	}
+	if got := p.SkipCount(); got != 0 {
+		t.Errorf("SkipCount = %d, want 0 — a refusal is not a skip", got)
+	}
+	if _, err := os.Stat(mappedFinal + ".failed"); !os.IsNotExist(err) {
+		t.Errorf("no sidecar may be written for an unmappable file: %v", err)
+	}
+	if rec, ok := jrnl.Get(mirrorFinal); ok {
+		t.Errorf("journal entry written for an unmappable file: %+v", rec)
+	}
+
+	// The census refuses the same file: no startup-skip mark, no
+	// queue entry — nothing about it may be written.
+	p.OnStartupCensus(source)
+	if job := q.Dequeue(); job != nil {
+		t.Fatalf("census restored an unmappable source: %+v", job)
+	}
+	if _, err := os.Stat(mappedFinal + ".failed"); !os.IsNotExist(err) {
+		t.Errorf("census wrote a startup-skip sidecar for an unmappable file: %v", err)
+	}
 }

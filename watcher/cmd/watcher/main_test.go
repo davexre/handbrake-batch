@@ -473,3 +473,88 @@ func TestResolvePresetFileFallbackOnlyOnAbsence(t *testing.T) {
 		t.Errorf("with nothing mounted the configured path must survive so the gate refuses naming it: got %q, want %q", got, absent)
 	}
 }
+
+// The worker publishes through the mapping (ADR 0010): a job for
+// input/movies/Night.mkv stages under .processing/Movies/, publishes
+// atomically to output/Movies/Night.m4v, journals the completion at
+// the mapped key, and clears a stale failure sidecar next to the
+// MAPPED final path — never the mirror.
+func TestRunJobMappedOutputPublishesToRewrittenTree(t *testing.T) {
+	input, output := t.TempDir(), t.TempDir()
+	cfg := &config.Config{
+		InputDir:     input,
+		OutputDir:    output,
+		MaxAttempts:  5,
+		StabilitySec: 1,
+	}
+	jrnl, err := journal.Open(filepath.Join(output, ".history.jsonl"), 100)
+	if err != nil {
+		t.Fatalf("journal.Open: %v", err)
+	}
+
+	source := filepath.Join(input, "movies", "Night.mkv")
+	if err := os.MkdirAll(filepath.Dir(source), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source, []byte("fake media"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	paths := testPaths(cfg)
+	// "Film Library/" — a replacement that differs from the input
+	// segment by more than case, so the mirror-absence check below is
+	// honest on case-insensitive filesystems (macOS dev boxes) too.
+	m, err := discovery.NewOutputMapping([]config.OutputMappingSpec{
+		{Match: "^movies/", Replace: "Film Library/"},
+	})
+	if err != nil {
+		t.Fatalf("NewOutputMapping: %v", err)
+	}
+	paths.SetMapping(m)
+
+	mappedFinal := filepath.Join(output, "Film Library", "Night.m4v")
+	mappedStaging := filepath.Join(output, ".processing", "Film Library", "Night.m4v")
+
+	// A stale sidecar from an earlier failed attempt: success must
+	// clear it at the MAPPED final path.
+	if err := os.MkdirAll(filepath.Dir(mappedFinal), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.Save(state.SidecarPath(mappedFinal), &state.FailureRecord{Attempts: 2}); err != nil {
+		t.Fatal(err)
+	}
+
+	enc := newTestEncoder(t, fakeHandBrakeWriting(t, 0))
+	stop := make(chan struct{})
+	q := queue.NewQueue()
+	q.Enqueue(source, paths.Processing(paths.Relative(source)), "movies/Night.mkv", false)
+	job := q.Dequeue()
+	if job == nil {
+		t.Fatal("setup: job did not dequeue")
+	}
+
+	runJob(0, q, enc, cfg, paths, stop, job, inflight.New(), jrnl)
+
+	if _, err := os.Stat(mappedFinal); err != nil {
+		t.Fatalf("mapped output missing after success: %v", err)
+	}
+	if _, err := os.Stat(mappedStaging); !os.IsNotExist(err) {
+		t.Errorf("staging copy still present after publish: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(output, "movies", "Night.m4v")); !os.IsNotExist(err) {
+		t.Error("the output also landed at the unmapped mirror — the rule was bypassed")
+	}
+	if _, err := os.Stat(state.SidecarPath(mappedFinal)); !os.IsNotExist(err) {
+		t.Errorf("sidecar survived a successful encode at the mapped path: %v", err)
+	}
+	rec, ok := jrnl.Get(mappedFinal)
+	if !ok {
+		t.Fatal("success was not journaled at the mapped key")
+	}
+	if !rec.Witnessed {
+		t.Errorf("journal record is inferred, want witnessed: %+v", rec)
+	}
+	if rec.SourcePath != source {
+		t.Errorf("journal SourcePath = %q, want the source", rec.SourcePath)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"handbrake-batch/watcher/internal/config"
 	"handbrake-batch/watcher/internal/discovery"
 	"handbrake-batch/watcher/internal/inflight"
 	"handbrake-batch/watcher/internal/journal"
@@ -758,5 +759,137 @@ func TestQueueFrameSplitsStartupSkipsFromParked(t *testing.T) {
 	}
 	if job := q.Dequeue(); job == nil || job.StartupSkip {
 		t.Fatalf("re-arm did not requeue the census job cleanly: %+v", job)
+	}
+}
+
+// newMappedServer wires a Server whose Paths carry OUTPUT_MAPPINGS
+// rules (ADR 0010) — the command handlers must derive their sidecar,
+// staging, and journal paths through the mapping exactly as the
+// planner does.
+func newMappedServer(t *testing.T, specs ...config.OutputMappingSpec) (*httptest.Server, *queue.Queue, *journal.Journal, string, string, string) {
+	t.Helper()
+	input, output := t.TempDir(), t.TempDir()
+	processing := filepath.Join(output, ".processing")
+
+	jrnl, err := journal.Open(filepath.Join(output, ".history.jsonl"), 100)
+	if err != nil {
+		t.Fatalf("journal.Open: %v", err)
+	}
+	paths := discovery.NewPaths(input, output, processing)
+	m, err := discovery.NewOutputMapping(specs)
+	if err != nil {
+		t.Fatalf("NewOutputMapping: %v", err)
+	}
+	paths.SetMapping(m)
+
+	q := queue.NewQueue()
+	planner := discovery.New(paths, 3, jrnl, q)
+	s := New(Deps{
+		Queue:        q,
+		Journal:      jrnl,
+		Inflight:     inflight.New(),
+		Planner:      planner,
+		Poller:       poller.New(input, 3, nil, nil),
+		StabilitySec: 3,
+		Paths:        paths,
+	})
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(ts.Close)
+	return ts, q, jrnl, input, output, processing
+}
+
+// The mapping guard (ADR 0010) on the command handlers: a rule that
+// maps the source outside the output tree refuses the command before
+// any mutation — the queue is untouched, no sidecar is written.
+func TestCommandsRefuseUnmappableSource(t *testing.T) {
+	ts, q, _, input, output, _ := newMappedServer(t,
+		config.OutputMappingSpec{Match: `^(.*)\.mkv`, Replace: `../$1.mkv`},
+	)
+	source := filepath.Join(input, "movies", "Night.mkv")
+	if err := os.MkdirAll(filepath.Dir(source), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	q.Enqueue(source, filepath.Join(output, ".processing", "x.m4v"), "movies/Night.mkv", false)
+
+	var status map[string]string
+	for _, cmd := range []string{"hold", "rearm", "forget"} {
+		if resp := postJSON(t, ts.URL+"/api/"+cmd, `{"source_path":"`+source+`"}`, &status); resp.StatusCode != http.StatusConflict {
+			t.Fatalf("%s of an unmappable source = %d %v, want 409", cmd, resp.StatusCode, status)
+		}
+	}
+
+	// The pending job is untouched: not parked, still in the queue.
+	if q.IsParked(source) {
+		t.Error("a refused command must not park the job")
+	}
+	job := q.Dequeue()
+	if job == nil || job.SourcePath != source {
+		t.Fatalf("the pending job must survive the refusal, got %+v", job)
+	}
+	// And nothing was written anywhere near the escaped path.
+	if _, err := os.Stat(filepath.Join(output, "..", "movies", "Night.m4v.failed")); !os.IsNotExist(err) {
+		t.Errorf("a sidecar escaped the output tree: %v", err)
+	}
+}
+
+// Re-encode and Forget derive their paths through the mapping: the
+// fresh cycle stages and publishes at the mapped location, and the
+// journaled completion stands at the mapped key.
+func TestReencodeAndForgetThroughMapping(t *testing.T) {
+	ts, q, jrnl, input, output, processing := newMappedServer(t,
+		config.OutputMappingSpec{Match: "^movies/", Replace: "Movies/"},
+	)
+	source := filepath.Join(input, "movies", "Night.mkv")
+	if err := os.MkdirAll(filepath.Dir(source), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mappedFinal := filepath.Join(output, "Movies", "Night.m4v")
+
+	// A witnessed completion at the mapped key, as the worker writes
+	// it after a successful mapped encode.
+	if err := os.MkdirAll(filepath.Dir(mappedFinal), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mappedFinal, []byte("encoded"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := jrnl.Append(journal.Record{
+		SourcePath: source, OutputPath: mappedFinal, Witnessed: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-encode: the fresh cycle carries the mapped staging path.
+	var status map[string]string
+	if resp := postJSON(t, ts.URL+"/api/reencode", `{"output_path":"`+mappedFinal+`"}`, &status); resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("reencode = %d %v, want 202", resp.StatusCode, status)
+	}
+	job := q.Dequeue()
+	if job == nil || job.SourcePath != source {
+		t.Fatalf("re-encode did not queue the mapped source: %+v", job)
+	}
+	if want := filepath.Join(processing, "Movies", "Night.m4v"); job.OutputPath != want {
+		t.Errorf("re-encode staging path = %q, want the mapped %q", job.OutputPath, want)
+	}
+
+	// Forget from a fresh queued cycle (Forget refuses running jobs —
+	// Cancel's territory): the existing output stands as the
+	// completion at the mapped key.
+	q.MarkDone(source) // the re-encode cycle above finished
+	q.Enqueue(source, filepath.Join(processing, "Movies", "Night.m4v"), "movies/Night.mkv", false)
+	if resp := postJSON(t, ts.URL+"/api/forget", `{"source_path":"`+source+`"}`, &status); resp.StatusCode != http.StatusOK {
+		t.Fatalf("forget = %d %v, want 200", resp.StatusCode, status)
+	}
+	if rec, ok := jrnl.Get(mappedFinal); !ok || rec.OutputPath != mappedFinal {
+		t.Errorf("forget's journal vouches %v ok=%v, want the mapped key", rec, ok)
+	}
+	if q.IsParked(source) {
+		t.Error("forget left the job parked")
 	}
 }

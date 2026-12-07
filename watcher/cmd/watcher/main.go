@@ -47,7 +47,7 @@ var (
 // changes: the startup log line shows it, so `docker compose logs` always
 // reveals which code the container is actually running (the image is only
 // refreshed on an explicit `docker compose build` / `up --build`).
-const buildVersion = "2026-12-05-startup-skip"
+const buildVersion = "2026-12-06-output-mapping"
 
 func main() {
 	flag.Parse()
@@ -76,6 +76,17 @@ func main() {
 	presetFile := resolvePresetFile(cfg.PresetFile, builtinPresetFile)
 	if err := encode.VerifyPreset(presetFile, cfg.PresetName); err != nil {
 		log.Fatalf("HandBrakeCLI cannot load the preset: %v — fix the preset file/name (config PRESET_FILE/PRESET_NAME) and restart", err)
+	}
+
+	// The output mapping (ADR 0010): ordered regex rules from
+	// config.json rewriting input-relative paths into the output
+	// tree's structure. A rule that won't compile is a broken
+	// deployment, not a per-file failure — every encode would carry a
+	// path the operator never meant — so refuse to start, naming the
+	// rule (the preset-gate precedent, ADR 0008).
+	mapping, err := discovery.NewOutputMapping(cfg.OutputMappings)
+	if err != nil {
+		log.Fatalf("OUTPUT_MAPPINGS is not usable: %v — fix /config/config.json and restart", err)
 	}
 
 	log.Printf("starting handbrake-batch watcher: build=%s input=%s output=%s preset=%s max_jobs=%d stability_sec=%d max_attempts=%d api_port=%d",
@@ -120,8 +131,16 @@ func main() {
 	// Paths owns every input/output derivation (ADR 0010): the
 	// planner, the census, the API command handlers, and the worker
 	// all hold this one instance, so where a file lands can never be
-	// derived two ways.
+	// derived two ways. The mapping attaches before anything reads a
+	// path — rules are process-lifetime config.
 	paths := discovery.NewPaths(cfg.InputDir, cfg.OutputDir, processingDir)
+	paths.SetMapping(mapping)
+	if !mapping.Empty() {
+		log.Printf("output mapping active (ADR 0010): first match wins, unmatched paths mirror: rules=%d", len(mapping.Describe()))
+		for _, rule := range mapping.Describe() {
+			log.Printf("  OUTPUT_MAPPINGS: %s", rule)
+		}
+	}
 
 	// The planner owns the durable-state decision tree for each stable
 	// file (ADR 0002): skip via the journal oracle, inferred completion

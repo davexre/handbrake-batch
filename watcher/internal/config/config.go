@@ -45,6 +45,24 @@ type Config struct {
 	// only files that arrive or change afterwards are processed. The
 	// census runs once per activation (a marker records it ran).
 	SkipExistingOnStart bool
+	// OutputMappings is the ordered OUTPUT_MAPPINGS rule list
+	// (ADR 0010): regex rewrites of the input-relative path into the
+	// output-relative path, first match wins, an unmatched path
+	// mirrors. config.json-only — a list has no env form — making it
+	// config.json's first structured key; every other key still
+	// mirrors an env var name.
+	OutputMappings []OutputMappingSpec
+}
+
+// OutputMappingSpec is one OUTPUT_MAPPINGS rule exactly as written in
+// config.json: a regex matched against the input-relative path and
+// the substitution producing the output-relative path. Strings only,
+// deliberately — discovery owns the compile and the semantics, so a
+// spec that survives this package can still be refused there for
+// being un-compilable.
+type OutputMappingSpec struct {
+	Match   string `json:"match"`
+	Replace string `json:"replace"`
 }
 
 var defaults = map[string]string{
@@ -144,9 +162,39 @@ func Load() (*Config, error) {
 	}
 	if overrides != nil {
 		applyJSONOverrides(cfg, overrides)
+		// OUTPUT_MAPPINGS is config.json's first structured key
+		// (ADR 0010): a list, so it has no env form to defer to.
+		// Unlike the flat keys — which skip malformed values
+		// silently, matching their env-var fallback behavior — a
+		// malformed mapping list is a hard error: the rules decide
+		// where files get written, and half-read rules are worse
+		// than none.
+		if raw, ok := overrides["OUTPUT_MAPPINGS"]; ok {
+			specs, err := parseOutputMappings(raw)
+			if err != nil {
+				return nil, fmt.Errorf("config.json OUTPUT_MAPPINGS: %w", err)
+			}
+			cfg.OutputMappings = specs
+		}
 	}
 
 	return cfg, nil
+}
+
+// parseOutputMappings decodes the OUTPUT_MAPPINGS key's raw JSON into
+// rule specs, rejecting anything that is not a list of {match,
+// replace} objects.
+func parseOutputMappings(raw json.RawMessage) ([]OutputMappingSpec, error) {
+	var specs []OutputMappingSpec
+	if err := json.Unmarshal(raw, &specs); err != nil {
+		return nil, fmt.Errorf(`must be a list of {"match": "...", "replace": "..."} objects: %w`, err)
+	}
+	for i, s := range specs {
+		if s.Match == "" {
+			return nil, fmt.Errorf("rule %d: match must not be empty", i+1)
+		}
+	}
+	return specs, nil
 }
 
 // flatOverride maps JSON keys to setter closures on the Config.

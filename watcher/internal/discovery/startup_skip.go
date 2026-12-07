@@ -45,6 +45,15 @@ func MarkStartupCensusDone(outputDir string) error {
 // would have started work at startup.
 func (p *Planner) OnStartupCensus(sourcePath string) {
 	rel := p.paths.Relative(sourcePath)
+
+	// The output mapping guards first (ADR 0010), exactly as
+	// OnStable: an unmappable file gets no sidecar, no queue entry,
+	// no census mark — nothing about it may be written.
+	if mapped, ok := p.paths.OutputRel(rel); !ok {
+		log.Printf("refusing file at census: OUTPUT_MAPPINGS maps it outside the output tree: file=%s rel=%s mapped=%q — fix the rule or the filename",
+			sourcePath, rel, mapped)
+		return
+	}
 	final := p.paths.Final(rel)
 	processing := p.paths.Processing(rel)
 
