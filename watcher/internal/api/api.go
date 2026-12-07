@@ -43,15 +43,16 @@ import (
 // observer with commands attached, never a second home for any of
 // their state.
 type Deps struct {
-	Queue         *queue.Queue
-	Journal       *journal.Journal
-	Inflight      *inflight.Tracker
-	Planner       *discovery.Planner
-	Poller        *poller.Poller
-	StabilitySec  int
-	InputDir      string
-	OutputDir     string
-	ProcessingDir string
+	Queue        *queue.Queue
+	Journal      *journal.Journal
+	Inflight     *inflight.Tracker
+	Planner      *discovery.Planner
+	Poller       *poller.Poller
+	StabilitySec int
+	// Paths owns every input/output derivation (ADR 0010) — the
+	// command handlers derive final and staging paths through it so
+	// they can never drift from the worker's.
+	Paths *discovery.Paths
 }
 
 // Server serves the dashboard and the HTTP API. The zero value is not
@@ -363,8 +364,8 @@ func (s *Server) serveHold(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	rel := discovery.RelativePath(s.deps.InputDir, body.SourcePath)
-	final := discovery.FinalOutputPath(s.deps.OutputDir, rel)
+	rel := s.deps.Paths.Relative(body.SourcePath)
+	final := s.deps.Paths.Final(rel)
 	if err := state.Save(state.SidecarPath(final), &state.FailureRecord{
 		SourcePath: body.SourcePath,
 		Attempts:   job.Attempts,
@@ -463,8 +464,8 @@ func (s *Server) serveRearm(w http.ResponseWriter, r *http.Request) {
 	// Re-arm clears whatever failure record survives against the final
 	// output — the same semantics as a source-change re-arm in the
 	// planner, so a restart cannot resurrect the parked state.
-	rel := discovery.RelativePath(s.deps.InputDir, body.SourcePath)
-	if err := state.Remove(state.SidecarPath(discovery.FinalOutputPath(s.deps.OutputDir, rel))); err != nil {
+	rel := s.deps.Paths.Relative(body.SourcePath)
+	if err := state.Remove(state.SidecarPath(s.deps.Paths.Final(rel))); err != nil {
 		log.Printf("warning: clearing sidecar on re-arm failed: file=%s err=%v", body.SourcePath, err)
 	}
 	log.Printf("re-arm by operator command: file=%s", body.SourcePath)
@@ -496,9 +497,9 @@ func (s *Server) serveReencode(w http.ResponseWriter, r *http.Request) {
 	// existing output via the usual atomic publish. Any failure record
 	// against this output dies with the command, matching the
 	// planner's re-arm semantics.
-	rel := discovery.RelativePath(s.deps.InputDir, rec.SourcePath)
-	processing := discovery.ProcessingOutputPath(s.deps.ProcessingDir, rel)
-	if err := state.Remove(state.SidecarPath(discovery.FinalOutputPath(s.deps.OutputDir, rel))); err != nil {
+	rel := s.deps.Paths.Relative(rec.SourcePath)
+	processing := s.deps.Paths.Processing(rel)
+	if err := state.Remove(state.SidecarPath(s.deps.Paths.Final(rel))); err != nil {
 		log.Printf("warning: clearing sidecar on re-encode failed: file=%s err=%v", rec.SourcePath, err)
 	}
 	s.deps.Queue.Enqueue(rec.SourcePath, processing, rel, true)
@@ -522,8 +523,8 @@ func (s *Server) serveForget(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &body) {
 		return
 	}
-	rel := discovery.RelativePath(s.deps.InputDir, body.SourcePath)
-	final := discovery.FinalOutputPath(s.deps.OutputDir, rel)
+	rel := s.deps.Paths.Relative(body.SourcePath)
+	final := s.deps.Paths.Final(rel)
 
 	// Scope: previously-encoded jobs only — the published output is
 	// the end-state this command banks on. A never-encoded file still

@@ -118,15 +118,18 @@ func newTestEncoder(t *testing.T, handBrake string) *encode.Encoder {
 		"/config/preset.json", "TestPreset", false)
 }
 
+// testPaths derives the watcher's Paths for cfg, matching main's
+// wiring of the three trees.
+func testPaths(cfg *config.Config) *discovery.Paths {
+	return discovery.NewPaths(cfg.InputDir, cfg.OutputDir, filepath.Join(cfg.OutputDir, ".processing"))
+}
+
 // processingPathFor returns the staging path the planner/worker derive
 // for the source.
 func processingPathFor(t *testing.T, cfg *config.Config, source string) string {
 	t.Helper()
-	rel, err := filepath.Rel(cfg.InputDir, source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return filepath.Join(cfg.OutputDir, ".processing", discovery.OutputName(rel))
+	paths := testPaths(cfg)
+	return paths.Processing(paths.Relative(source))
 }
 
 func TestRunJobSuccessJournalsAndSkipsAfterRestart(t *testing.T) {
@@ -151,7 +154,7 @@ func TestRunJobSuccessJournalsAndSkipsAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	runJob(0, q, enc, cfg, stop, job, inflight.New(), jrnl)
+	runJob(0, q, enc, cfg, testPaths(cfg), stop, job, inflight.New(), jrnl)
 
 	// Published: the staging file moved to the final path.
 	if _, err := os.Stat(final); err != nil {
@@ -190,7 +193,7 @@ func TestRunJobSuccessJournalsAndSkipsAfterRestart(t *testing.T) {
 		t.Fatalf("journal reopen: %v", err)
 	}
 	q2 := queue.NewQueue()
-	planner2 := discovery.New(cfg.InputDir, cfg.OutputDir, filepath.Join(cfg.OutputDir, ".processing"), cfg.MaxAttempts, jrnl2, q2)
+	planner2 := discovery.New(testPaths(cfg), cfg.MaxAttempts, jrnl2, q2)
 	planner2.OnStable(source)
 	if job := q2.Dequeue(); job != nil {
 		t.Fatalf("after a restart the completed file re-enqueued (attempts=%d) — the skip oracle failed", job.Attempts)
@@ -213,7 +216,7 @@ func TestRunJobFailureWritesSidecarAtFinalPath(t *testing.T) {
 	q.Enqueue(source, processing, "movie.mkv", false)
 	job := q.Dequeue()
 
-	runJob(0, q, enc, cfg, stop, job, inflight.New(), jrnl)
+	runJob(0, q, enc, cfg, testPaths(cfg), stop, job, inflight.New(), jrnl)
 
 	if !q.IsParked(source) {
 		t.Fatal("job not parked after spending its attempt budget")
@@ -241,7 +244,7 @@ func TestRunJobFailureWritesSidecarAtFinalPath(t *testing.T) {
 	// Restart simulation: the sidecar must restore the job as parked
 	// with its attempt budget.
 	q2 := queue.NewQueue()
-	planner2 := discovery.New(cfg.InputDir, cfg.OutputDir, filepath.Join(cfg.OutputDir, ".processing"), cfg.MaxAttempts, jrnl, q2)
+	planner2 := discovery.New(testPaths(cfg), cfg.MaxAttempts, jrnl, q2)
 	planner2.OnStable(source)
 	if !q2.IsParked(source) {
 		t.Fatal("sidecar did not restore the job as parked after a restart")
@@ -263,7 +266,7 @@ func TestRunJobSourceChangeCancelWritesNoSidecar(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		runJob(0, q, enc, cfg, stop, job, tracker, jrnl)
+		runJob(0, q, enc, cfg, testPaths(cfg), stop, job, tracker, jrnl)
 		close(done)
 	}()
 
@@ -322,7 +325,7 @@ func TestRunJobOperatorCancelParksWithAttemptsPreserved(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		runJob(0, q, enc, cfg, stop, job, tracker, jrnl)
+		runJob(0, q, enc, cfg, testPaths(cfg), stop, job, tracker, jrnl)
 		close(done)
 	}()
 
@@ -410,7 +413,7 @@ func TestRunJobSuccessJournalsEncodeDuration(t *testing.T) {
 	q.Enqueue(source, processing, "movie.mkv", false)
 	job := q.Dequeue()
 
-	runJob(0, q, enc, cfg, stop, job, inflight.New(), jrnl)
+	runJob(0, q, enc, cfg, testPaths(cfg), stop, job, inflight.New(), jrnl)
 
 	rec, ok := jrnl.Get(final)
 	if !ok {

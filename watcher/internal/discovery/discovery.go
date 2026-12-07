@@ -44,12 +44,10 @@ import (
 // Planner applies the durable-state rules for one watched input tree.
 // The zero value is not usable; call New.
 type Planner struct {
-	inputDir      string
-	outputDir     string
-	processingDir string
-	maxAttempts   int
-	journal       *journal.Journal
-	queue         *queue.Queue
+	paths       *Paths
+	maxAttempts int
+	journal     *journal.Journal
+	queue       *queue.Queue
 
 	mu     sync.Mutex
 	rearms map[string]bool // source paths whose next stable report re-arms
@@ -61,18 +59,16 @@ type Planner struct {
 	skips atomic.Int64
 }
 
-// New creates a Planner. inputDir/outputDir/processingDir mirror the
-// watcher config; maxAttempts is the job failure budget; jrnl is the
+// New creates a Planner. paths owns every input/output derivation
+// (ADR 0010); maxAttempts is the job failure budget; jrnl is the
 // completion journal; q is the shared job queue.
-func New(inputDir, outputDir, processingDir string, maxAttempts int, jrnl *journal.Journal, q *queue.Queue) *Planner {
+func New(paths *Paths, maxAttempts int, jrnl *journal.Journal, q *queue.Queue) *Planner {
 	return &Planner{
-		inputDir:      inputDir,
-		outputDir:     outputDir,
-		processingDir: processingDir,
-		maxAttempts:   maxAttempts,
-		journal:       jrnl,
-		queue:         q,
-		rearms:        make(map[string]bool),
+		paths:       paths,
+		maxAttempts: maxAttempts,
+		journal:     jrnl,
+		queue:       q,
+		rearms:      make(map[string]bool),
 	}
 }
 
@@ -143,9 +139,9 @@ func (p *Planner) SkipCount() int64 {
 // OnStable applies the durable-state decision tree to one stable file
 // and enqueues, restores, re-arms, or skips it accordingly.
 func (p *Planner) OnStable(sourcePath string) {
-	rel := RelativePath(p.inputDir, sourcePath)
-	final := FinalOutputPath(p.outputDir, rel)
-	processing := ProcessingOutputPath(p.processingDir, rel)
+	rel := p.paths.Relative(sourcePath)
+	final := p.paths.Final(rel)
+	processing := p.paths.Processing(rel)
 
 	rearm := p.takeRearm(sourcePath)
 

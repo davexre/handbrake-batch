@@ -44,9 +44,9 @@ func MarkStartupCensusDone(outputDir string) error {
 // double-counts the oracle's telemetry. It marks only the files that
 // would have started work at startup.
 func (p *Planner) OnStartupCensus(sourcePath string) {
-	rel := RelativePath(p.inputDir, sourcePath)
-	final := FinalOutputPath(p.outputDir, rel)
-	processing := ProcessingOutputPath(p.processingDir, rel)
+	rel := p.paths.Relative(sourcePath)
+	final := p.paths.Final(rel)
+	processing := p.paths.Processing(rel)
 
 	info, statErr := os.Stat(sourcePath)
 	if statErr != nil {

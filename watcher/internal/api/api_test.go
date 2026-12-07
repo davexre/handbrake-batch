@@ -37,19 +37,18 @@ func newServer(t *testing.T) (*httptest.Server, *queue.Queue, *inflight.Tracker,
 	// No poller loop runs in these tests; the planner supplies the
 	// skip counter and the poller supplies the awaiting-stability list
 	// (seeded via ScanExisting where a test needs it).
-	planner := discovery.New(input, output, processing, 3, jrnl, q)
+	paths := discovery.NewPaths(input, output, processing)
+	planner := discovery.New(paths, 3, jrnl, q)
 	pllr := poller.New(input, 3, nil, nil)
 
 	s := New(Deps{
-		Queue:         q,
-		Journal:       jrnl,
-		Inflight:      tr,
-		Planner:       planner,
-		Poller:        pllr,
-		StabilitySec:  3,
-		InputDir:      input,
-		OutputDir:     output,
-		ProcessingDir: processing,
+		Queue:        q,
+		Journal:      jrnl,
+		Inflight:     tr,
+		Planner:      planner,
+		Poller:       pllr,
+		StabilitySec: 3,
+		Paths:        paths,
 	})
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
