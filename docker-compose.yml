@@ -20,6 +20,10 @@ services:
       - FFPROBE=/usr/bin/ffprobe
       - DRY_RUN=0
       - SKIP_EXISTING_ON_START=${SKIP_EXISTING_ON_START:-0}
+      # Work root (ADR 0011): staging + state home. Defaults to /output
+      # (the pre-option layout); set WORK_DIR and mount it to keep the
+      # output tree clean.
+      - WORK_DIR=${WORK_DIR:-/output}
       - MAX_JOBS=1
       - STABILITY_SECONDS=60
       - MAX_ATTEMPTS=5
@@ -46,12 +50,14 @@ services:
     #    devices:
     #  - /dev/dri:/dev/dri
     healthcheck:
-      # The poller's loop refreshes /output/.heartbeat every POLL_INTERVAL (5s
+      # The poller's loop refreshes the heartbeat every POLL_INTERVAL (5s
       # by default). Healthy only while the heartbeat is fresh: find exits
       # non-zero once the file is older than 2 minutes, so a stalled watcher
       # loop goes unhealthy even though the process (and the file) still exist.
-      # Keep the -mmin window comfortably above POLL_INTERVAL.
-      test: ["CMD", "find", "/output/.heartbeat", "-mmin", "-2"]
+      # The heartbeat lives under the work root (ADR 0011) — /output unless
+      # WORK_DIR says otherwise. Keep the -mmin window comfortably above
+      # POLL_INTERVAL.
+      test: ["CMD", "find", "${WORK_DIR:-/output}/.heartbeat", "-mmin", "-2"]
       interval: 30s
       timeout: 10s
       retries: 3

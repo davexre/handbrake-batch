@@ -53,7 +53,8 @@ unspent failure budgets re-queue, and files whose outputs are already
 journaled keep their own skip — the census only marks files that
 would otherwise have started work. It runs once per option
 activation, recorded by a marker at `<output>/.startup-skip.done`
-(deleting the marker re-arms the census deliberately), so files that
+(or the [work root](#work-root)'s, when `WORK_DIR` is configured;
+deleting the marker re-arms the census deliberately), so files that
 arrive while the watcher is down are processed normally at the next
 restart.
 
@@ -112,15 +113,56 @@ Two sharp edges to know before writing rules:
   inferred-completion bootstrap adopts each one (skipped once, upgraded
   to a witnessed completion on its next encode).
 
+## Work root
+
+The output tree does not have to know the watcher exists. `WORK_DIR` (env or
+`/config/config.json`, default `OUTPUT_DIR`) names a **work root** for
+everything that is not an output (issue #41, ADR 0011): the `.processing`
+staging tree, `.failed` sidecars, the completion journal, the heartbeat, and
+the startup-skip marker — all mirroring the output tree's structure, so the
+sidecar for `/output/Movies/Night.m4v` lives at
+`<work>/Movies/Night.m4v.failed`.
+
+```yaml
+# In compose: a separate work mount, kept out of the published tree.
+volumes:
+  - /mnt/media/output:/output
+  - /mnt/media/work:/work
+environment:
+  - WORK_DIR=/work
+```
+
+Unset, `WORK_DIR` means `OUTPUT_DIR` and the layout is exactly as before —
+sidecars next to outputs. The startup that first sees a different work root
+**migrates the legacy state once**: sidecars, journal, and census marker move
+(copy-by-content, so the work root can be its own mount), staging partials
+move, and the stale heartbeat is removed — the startup log reports what moved.
+A work root nested inside the output tree is legal but skipped by the
+migration walk, and a failure to move a file logs and leaves it in place.
+
+Two deployment notes:
+
+- The **healthcheck follows the heartbeat**: it greps
+  `${WORK_DIR:-/output}/.heartbeat` (the compose example is already
+  interpolatable) — point your own healthcheck at the work root once you set
+  one.
+- Nothing about the journal's *contents* changes — entries stay keyed by
+  final output path; only the file's home moves.
+
 ## Durable state and restarts
 
 Queue state survives container restarts (see `docs/adr/0002`):
 
-- **Completions** live in the append-only JSONL journal at
-  `<output>/.history.jsonl`, capped at `HISTORY_MAX_ENTRIES` (default 10,000;
-  oldest entries pruned first). Each entry records the source's size+mtime at
-  encode time — the fingerprint the skip check compares against.
-- **Failures** live in per-output `.failed` sidecars. On startup, every
+unspent-budget rule: it restores
+  as parked regardless of budget, and no re-arm releases it — only the
+  dashboard's Re-arm command does.
+- **Completions** live in the append-only JSONL journal — at
+  `<work>/.history.jsonl` when a [work root](#work-root) is configured,
+  `<output>/.history.jsonl` otherwise — capped at `HISTORY_MAX_ENTRIES` (default
+  10,000; oldest entries pruned first). Each entry records the source's
+  size+mtime at encode time — the fingerprint the skip check compares against.
+- **Failures** live in per-output `.failed` sidecars — next to the output, or
+  under the [work root](#work-root) when `WORK_DIR` is configured. On startup, every
   discovered file with a sidecar re-enters the queue with its attempt budget
   intact, or stays parked if the budget is spent. Backoff timers start fresh —
   a restart never leaves a job waiting out a backoff it already partially
@@ -278,6 +320,7 @@ mirror: `OUTPUT_MAPPINGS` is a **list** and lives only in config.json — see
 | `POLL_INTERVAL` | `5s` | Fallback poll interval (fsnotify primary) |
 | `HISTORY_MAX_ENTRIES` | `10000` | Completion journal cap (`<output>/.history.jsonl`); oldest pruned first |
 | `SKIP_EXISTING_ON_START` | `0` | `1` = at this startup (if the census hasn't run yet), files already in the input tree are durably recorded as skipped instead of processed; only files that arrive or change afterwards are handled (ADR 0009) |
+| `WORK_DIR` | *(unset: `OUTPUT_DIR`)* | Work root for everything that is not an output — `.processing` staging, `.failed` sidecars, journal, heartbeat, census marker (ADR 0011). Unset means the pre-option layout, sidecars next to outputs; the first startup under a different root migrates the legacy state files, logging what moved |
 | `API_PORT` | `8080` | Dashboard + HTTP API listen port (no auth; LAN-only) |
 
 ## Sonarr quality upgrades
@@ -357,6 +400,10 @@ services:
       - FFPROBE=/usr/bin/ffprobe
       - DRY_RUN=0
       - SKIP_EXISTING_ON_START=0
+      # Work root (ADR 0011): everything that is not an output — staging,
+      # sidecars, journal, heartbeat, census marker. Defaults to /output;
+      # set it (and mount it) to keep the published tree clean.
+      - WORK_DIR=${WORK_DIR:-/output}
       - MAX_JOBS=2
       - STABILITY_SECONDS=60
       - MAX_ATTEMPTS=5
@@ -379,11 +426,13 @@ services:
     devices:
       - /dev/dri:/dev/dri
     healthcheck:
-      # The poller's loop refreshes /output/.heartbeat every POLL_INTERVAL
+      # The poller's loop refreshes the heartbeat every POLL_INTERVAL
       # (5s by default); find exits non-zero once it is older than 2 minutes,
       # so a stalled watcher goes unhealthy even though the file still exists.
-      # Keep the -mmin window comfortably above POLL_INTERVAL.
-      test: ["CMD", "find", "/output/.heartbeat", "-mmin", "-2"]
+      # The heartbeat lives under the work root (ADR 0011) — /output unless
+      # WORK_DIR says otherwise. Keep the -mmin window comfortably above
+      # POLL_INTERVAL.
+      test: ["CMD", "find", "${WORK_DIR:-/output}/.heartbeat", "-mmin", "-2"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -513,6 +562,15 @@ a restart, a broken rule refusing startup):
 
 ```bash
 scripts/smoke-output-mapping.sh
+```
+
+Process-level smoke test for the work root (fake binaries, fresh
+phases: a legacy deployment accruing state next to outputs, the
+one-time adoption when `WORK_DIR` activates, fresh failures landing
+at the work location, a restart holding everything):
+
+```bash
+scripts/smoke-work-root.sh
 ```
 
 No `Makefile` in v1 — `docker compose` is the primary interface.

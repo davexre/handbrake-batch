@@ -21,7 +21,7 @@ A discovered file whose final output exists and whose journal entry shows the so
 _Avoid_: completed, done (those imply success, not just existence)
 
 **Sidecar**:
-A `.failed` text file next to an output path, recording failure attempts and the last error — or one of its other statuses: a held flag (ADR 0004) or the startup-skip mark (ADR 0009).
+A `.failed` text file beside an output path — or under the work root, mirroring the output tree's structure, when one is configured — recording failure attempts and the last error — or one of its other statuses: a held flag (ADR 0004) or the startup-skip mark (ADR 0009).
 _Avoid_: error log, ledger
 
 **Startup skip**:
@@ -43,6 +43,10 @@ _Avoid_: in, out, source, dest (ambiguous with single files)
 **Output mapping**:
 The ordered regex rules in config.json's `OUTPUT_MAPPINGS` list (ADR 0010) that rewrite an input-relative path to its output-relative path — first match wins, a path no rule matches mirrors, the `.m4v` extension swap always applies last.
 _Avoid_: path aliasing, routing, rewrite table
+
+**Work root**:
+The directory where the watcher keeps everything that is not an output — the `.processing` staging tree, sidecars, the Journal, the heartbeat, and the startup-skip marker (ADR 0011) — mirroring the output tree's structure. Defaults to the output root; `WORK_DIR` relocates it, and the first startup under a new root migrates the legacy state once.
+_Avoid_: work dir (that is the env var's name; the concept is a root), scratch space, state dir
 
 **Job**:
 A single input file tracked through the watcher's queue, from discovery to encode to publish or park.
