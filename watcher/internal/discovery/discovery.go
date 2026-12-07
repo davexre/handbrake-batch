@@ -173,7 +173,7 @@ func (p *Planner) OnStable(sourcePath string) {
 	// exactly the surprise a hold gates. Restore as parked regardless
 	// of budget; only the explicit Re-arm command clears this sidecar,
 	// flag and all.
-	if rec, err := state.Load(state.SidecarPath(final)); err == nil && rec.Held {
+	if rec, err := state.Load(p.paths.Sidecar(final)); err == nil && rec.Held {
 		p.queue.RestoreHeld(sourcePath, processing, rel, rec.Attempts, rec.LastError)
 		log.Printf("restored held job (an explicit Re-arm releases it): file=%s attempts=%d", sourcePath, rec.Attempts)
 		return
@@ -190,7 +190,7 @@ func (p *Planner) OnStable(sourcePath string) {
 	// branch below, which clears this sidecar — "files that change
 	// after we start up" are handled normally. The dashboard's Re-arm
 	// releases one deliberately.
-	if rec, err := state.Load(state.SidecarPath(final)); err == nil && rec.StartupSkipped && !rearm {
+	if rec, err := state.Load(p.paths.Sidecar(final)); err == nil && rec.StartupSkipped && !rearm {
 		p.queue.RestoreStartupSkipped(sourcePath, processing, rel, "skipped at startup")
 		log.Printf("restored startup skip (Re-arm or change the source to encode it): file=%s", sourcePath)
 		return
@@ -237,7 +237,7 @@ func (p *Planner) OnStable(sourcePath string) {
 	if rearm {
 		// No failure record survives against the new source: re-arm
 		// clears the sidecar alongside the attempt budget.
-		if err := state.Remove(state.SidecarPath(final)); err != nil {
+		if err := state.Remove(p.paths.Sidecar(final)); err != nil {
 			log.Printf("warning: clearing sidecar on re-arm failed: file=%s err=%v", sourcePath, err)
 		}
 		p.queue.Enqueue(sourcePath, processing, rel, true)
@@ -247,8 +247,7 @@ func (p *Planner) OnStable(sourcePath string) {
 	// Sidecar restore (ADR 0002): a job that failed in a previous run
 	// keeps its attempt budget; a spent budget stays parked. Backoff
 	// timers start fresh after a restart by design.
-	sidecar := state.SidecarPath(final)
-	if rec, err := state.Load(sidecar); err == nil {
+	if rec, err := state.Load(p.paths.Sidecar(final)); err == nil {
 		p.queue.RestoreFailed(sourcePath, processing, rel, rec.Attempts, rec.LastError, p.maxAttempts)
 		if rec.Attempts >= p.maxAttempts {
 			log.Printf("restored parked job: file=%s attempts=%d last_error=%q", sourcePath, rec.Attempts, rec.LastError)

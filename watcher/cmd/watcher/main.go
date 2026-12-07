@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -40,6 +41,7 @@ const builtinPresetFile = "/app/default-preset.json"
 var (
 	inputDir  = flag.String("input-dir", "", "watched source folder (overrides INPUT_DIR)")
 	outputDir = flag.String("output-dir", "", "published output folder (overrides OUTPUT_DIR)")
+	workDir   = flag.String("work-dir", "", "work root: state + staging home (overrides WORK_DIR; defaults to OUTPUT_DIR)")
 	dryRun    = flag.Bool("dry-run", false, "show commands without encoding")
 )
 
@@ -47,7 +49,7 @@ var (
 // changes: the startup log line shows it, so `docker compose logs` always
 // reveals which code the container is actually running (the image is only
 // refreshed on an explicit `docker compose build` / `up --build`).
-const buildVersion = "2026-12-06-output-mapping"
+const buildVersion = "2026-12-06-work-root"
 
 func main() {
 	flag.Parse()
@@ -61,6 +63,15 @@ func main() {
 	}
 	if *outputDir != "" {
 		cfg.OutputDir = *outputDir
+	}
+	if *workDir != "" {
+		cfg.WorkDir = *workDir
+	} else if *outputDir != "" {
+		// An unset work root follows the output tree (ADR 0011) —
+		// including wherever the -output-dir flag just moved it,
+		// or the Load-time default would name a stale path and arm
+		// relocation by accident.
+		cfg.WorkDir = cfg.OutputDir
 	}
 	if *dryRun {
 		cfg.DryRun = true
@@ -105,21 +116,33 @@ func main() {
 		cfg.HandBrake, cfg.FFProbe, presetFile, cfg.PresetName, cfg.DryRun,
 	)
 
+	// The work root (ADR 0011): everything that is not an output —
+	// staging, sidecars, journal, heartbeat, census marker — lives
+	// here, mirroring the output tree's structure. Defaults to the
+	// output tree; a separate WORK_DIR relocates it, and the startup
+	// that first sees one migrates the legacy state files into it
+	// (adoptWorkRoot below) before anything opens them.
+	workDir := cfg.WorkDir
+	relocated := workDir != "" && workDir != cfg.OutputDir
+	if relocated {
+		adoptWorkRoot(cfg.OutputDir, workDir)
+	}
+
 	// The completion journal is the skip oracle's store (ADR 0002): an
-	// append-only JSONL at <output>/.history.jsonl recording each source's
+	// append-only JSONL at <work>/.history.jsonl recording each source's
 	// size+mtime at encode time. A watcher that cannot read it would
 	// silently re-encode the whole library on every restart — the exact
 	// drift this workstream exists to kill — so fail loudly instead.
-	jrnl, err := journal.Open(filepath.Join(cfg.OutputDir, ".history.jsonl"), cfg.HistoryMaxEntries)
+	jrnl, err := journal.Open(filepath.Join(workDir, ".history.jsonl"), cfg.HistoryMaxEntries)
 	if err != nil {
 		log.Fatalf("failed to open completion journal: %v", err)
 	}
 
 	// Paths used during encoding.
-	// HandBrakeCLI writes to /output/.processing/<mirrored-path> so that the
+	// HandBrakeCLI writes to <work>/.processing/<mirrored-path> so that the
 	// final /output/<mirrored-path> is only populated after a successful
 	// encode.
-	processingDir := filepath.Join(cfg.OutputDir, ".processing")
+	processingDir := filepath.Join(workDir, ".processing")
 
 	// Ensure the processing directory exists (create it if absent).
 	// Use 0o775 to ensure group write permission, per the umask 002 contract
@@ -128,13 +151,17 @@ func main() {
 		log.Printf("warning: failed to create processing dir %s: %v", processingDir, err)
 	}
 
-	// Paths owns every input/output derivation (ADR 0010): the
-	// planner, the census, the API command handlers, and the worker
-	// all hold this one instance, so where a file lands can never be
-	// derived two ways. The mapping attaches before anything reads a
-	// path — rules are process-lifetime config.
+	// Paths owns every input/output derivation (ADR 0010) and the
+	// work-root re-rooting (ADR 0011): the planner, the census, the
+	// API command handlers, and the worker all hold this one
+	// instance, so where a file lands and where its state lives can
+	// never be derived two ways. The config attaches before anything
+	// reads a path — both are process-lifetime.
 	paths := discovery.NewPaths(cfg.InputDir, cfg.OutputDir, processingDir)
 	paths.SetMapping(mapping)
+	if relocated {
+		paths.SetWorkRoot(workDir)
+	}
 	if !mapping.Empty() {
 		log.Printf("output mapping active (ADR 0010): first match wins, unmatched paths mirror: rules=%d", len(mapping.Describe()))
 		for _, rule := range mapping.Describe() {
@@ -177,7 +204,7 @@ func main() {
 		go worker(i, q, enc, cfg, paths, workerStop, &wg, tracker, jrnl)
 	}
 
-	heartbeatPath := filepath.Join(cfg.OutputDir, ".heartbeat")
+	heartbeatPath := filepath.Join(workDir, ".heartbeat")
 	// The heartbeat is refreshed by the poller's polling loop each iteration
 	// (see poller.Run), so its freshness proves the discovery pipeline is
 	// alive — the docker healthcheck fails if it goes stale.
@@ -229,11 +256,11 @@ func main() {
 	// once per option activation, never again on restarts.
 	var startupSink func(string)
 	var startupDone func()
-	if cfg.SkipExistingOnStart && discovery.StartupCensusDue(cfg.OutputDir) {
+	if cfg.SkipExistingOnStart && discovery.StartupCensusDue(workDir) {
 		log.Printf("startup census active (SKIP_EXISTING_ON_START): files present in the input tree at this moment will be recorded as skipped at startup (ADR 0009)")
 		startupSink = planner.OnStartupCensus
 		startupDone = func() {
-			if err := discovery.MarkStartupCensusDone(cfg.OutputDir); err != nil {
+			if err := discovery.MarkStartupCensusDone(workDir); err != nil {
 				log.Printf("warning: writing the startup-census marker failed — the census will run again at the next startup: %v", err)
 			}
 		}
@@ -277,6 +304,175 @@ func main() {
 	log.Printf("watcher stopped")
 }
 
+// adoptWorkRoot migrates a deployment's legacy state into a newly
+// configured work root (ADR 0011), at the startup that first sees one.
+// Held flags and failure budgets live in the legacy sidecars, so they
+// must move or restarts would silently drop operator commands; the
+// journal must move or the skip oracle would open empty and re-encode
+// the whole library. Everything is copied by content and the legacy
+// file removed afterwards — deliberately not a rename, because the
+// work root may be its own mount and rename(2) does not cross
+// filesystems. Idempotent by construction: a second startup finds
+// nothing left at the legacy locations. Failures log and leave the
+// legacy file in place: a state file left behind is recoverable, a
+// half-moved one is not.
+func adoptWorkRoot(outputDir, workDir string) {
+	if err := os.MkdirAll(workDir, 0o775); err != nil {
+		log.Printf("warning: cannot create work root %s: %v — legacy state stays in the output tree", workDir, err)
+		return
+	}
+	sidecars := adoptLegacySidecars(outputDir, workDir)
+	files := adoptLegacyFiles(outputDir, workDir, ".history.jsonl", ".startup-skip.done")
+	partials := adoptLegacyDir(outputDir, workDir, ".processing")
+	// The heartbeat is transient: the poller writes a fresh one at
+	// the work root on its first tick, so the legacy file is not
+	// moved but removed — a stale timestamp in the output tree is
+	// exactly the litter the work root exists to end.
+	heartbeats := 0
+	if err := os.Remove(filepath.Join(outputDir, ".heartbeat")); err == nil {
+		heartbeats = 1
+	}
+	log.Printf("work root adopted (ADR 0011): moved %d sidecar(s), %d state file(s), %d staging partial(s), removed %d stale heartbeat(s) from the output tree to %s",
+		sidecars, files, partials, heartbeats, workDir)
+}
+
+// skipWorkRoot reports whether a walked path is the work root's own
+// subtree — legal inside the output tree, but the migration must
+// never re-root the work tree onto itself.
+func skipWorkRoot(workDir, path string, d os.DirEntry) error {
+	if under(workDir, path) {
+		if d != nil && d.IsDir() {
+			return filepath.SkipDir
+		}
+		return filepath.SkipAll
+	}
+	return nil
+}
+
+// under reports whether path lies inside dir (never equal to it).
+func under(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != "." && !strings.HasPrefix(rel, "..")
+}
+
+// adoptLegacySidecars walks the output tree for legacy .failed
+// sidecars and re-roots each into the work tree through state's own
+// Load/Save (Save creates the mirrored parent directories — the
+// nested-sidecar soak lesson), removing the legacy file afterwards.
+func adoptLegacySidecars(outputDir, workDir string) int {
+	moved := 0
+	_ = filepath.WalkDir(outputDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil // unreadable subtree: leave it; next startup retries
+		}
+		if err := skipWorkRoot(workDir, path, d); err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".failed") {
+			return nil
+		}
+		rec, err := state.Load(path)
+		if err != nil {
+			log.Printf("warning: skipping unreadable legacy sidecar %s: %v", path, err)
+			return nil
+		}
+		if err := state.Save(filepath.Join(workDir, relUnder(outputDir, path)), rec); err != nil {
+			log.Printf("warning: moving legacy sidecar %s failed: %v", path, err)
+			return nil
+		}
+		if err := os.Remove(path); err != nil {
+			log.Printf("warning: legacy sidecar moved but the original %s remains: %v", path, err)
+			return nil
+		}
+		moved++
+		return nil
+	})
+	return moved
+}
+
+// adoptLegacyFiles moves the output root's flat state files (the
+// journal, the census marker) when the work-side file does not exist
+// — a present work-side file is authoritative (the deployment
+// already ran under relocation).
+func adoptLegacyFiles(outputDir, workDir string, names ...string) int {
+	moved := 0
+	for _, name := range names {
+		legacy := filepath.Join(outputDir, name)
+		adopted := filepath.Join(workDir, name)
+		if _, err := os.Stat(adopted); err == nil {
+			continue
+		}
+		data, err := os.ReadFile(legacy)
+		if err != nil {
+			continue // absent or unreadable: nothing to adopt
+		}
+		if err := os.WriteFile(adopted, data, 0o644); err != nil {
+			log.Printf("warning: moving %s into the work root failed: %v", name, err)
+			continue
+		}
+		if err := os.Remove(legacy); err != nil {
+			log.Printf("warning: %s copied to the work root but the original remains: %v", name, err)
+			continue
+		}
+		moved++
+	}
+	return moved
+}
+
+// adoptLegacyDir moves a legacy staging subtree (the .processing
+// partials) into the work root, keeping its shape. Partials are dead
+// weight — each job removes its own before encoding — but they do
+// not belong in the output tree either.
+func adoptLegacyDir(outputDir, workDir, name string) int {
+	legacy := filepath.Join(outputDir, name)
+	adopted := filepath.Join(workDir, name)
+	if legacy == adopted {
+		return 0
+	}
+	moved := 0
+	_ = filepath.WalkDir(legacy, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if err := skipWorkRoot(workDir, path, d); err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return os.MkdirAll(filepath.Join(adopted, relUnder(legacy, path)), 0o775)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(adopted, relUnder(legacy, path))), 0o775); err != nil {
+			return nil
+		}
+		if err := os.WriteFile(filepath.Join(adopted, relUnder(legacy, path)), data, 0o644); err != nil {
+			return nil
+		}
+		if err := os.Remove(path); err == nil {
+			moved++
+		}
+		return nil
+	})
+	// The legacy staging dir itself: removed only if now empty.
+	// Anything unreadable left inside keeps it — the next startup
+	// retries, and the operator sees the leftover in the output tree.
+	if err := os.Remove(legacy); err != nil {
+		log.Printf("warning: legacy staging dir %s could not be removed: %v", legacy, err)
+	}
+	return moved
+}
+
+// relUnder renders path as a dir-relative slash path, or the base
+// name when it is not under dir.
+func relUnder(dir, path string) string {
+	if rel, err := filepath.Rel(dir, path); err == nil && !strings.HasPrefix(rel, "..") {
+		return rel
+	}
+	return filepath.Base(path)
+}
+
 // resolvePresetFile picks the preset file the watcher will actually
 // use: the configured path when it exists on disk, the image's
 // built-in default when the configured path is absent. Absence is the
@@ -318,13 +514,15 @@ func worker(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, pat
 }
 
 // writeSidecar persists a job's failure budget to its .failed sidecar
-// next to the FINAL output path — never the transient .processing copy,
-// which never survives a successful encode (docs/adr/0002). After
+// at the FINAL output path's sidecar location — under the work root
+// when one is configured, next to the output otherwise (ADR 0011) —
+// never the transient .processing copy, which never survives a
+// successful encode (docs/adr/0002). After
 // MarkFailed, job.Attempts already includes the failure being recorded;
 // after MarkCancelled, it is the preserved budget of an operator Cancel
 // (GLOSSARY) — the restart restore path handles both the same way.
-func writeSidecar(job *queue.Job, finalOutputPath, lastError string) {
-	if err := state.Save(state.SidecarPath(finalOutputPath), &state.FailureRecord{
+func writeSidecar(job *queue.Job, paths *discovery.Paths, finalOutputPath, lastError string) {
+	if err := state.Save(paths.Sidecar(finalOutputPath), &state.FailureRecord{
 		SourcePath: job.SourcePath,
 		Attempts:   job.Attempts,
 		LastError:  lastError,
@@ -409,7 +607,7 @@ func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, pat
 		if tracker.OperatorCancelled(job.SourcePath) {
 			const reason = "cancelled by operator"
 			q.MarkCancelled(job.SourcePath, reason)
-			writeSidecar(job, finalOutputPath, reason)
+			writeSidecar(job, paths, finalOutputPath, reason)
 			log.Printf("encode cancelled by operator; job parked with attempts preserved: worker=%d file=%s attempts=%d",
 				id, job.SourcePath, job.Attempts)
 			return
@@ -422,18 +620,19 @@ func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, pat
 	if err != nil {
 		log.Printf("encode invocation error: worker=%d file=%s err=%v", id, job.SourcePath, err)
 		q.MarkFailed(job.SourcePath, err.Error(), cfg.MaxAttempts)
-		writeSidecar(job, finalOutputPath, err.Error())
+		writeSidecar(job, paths, finalOutputPath, err.Error())
 		return
 	}
 
 	switch {
 	case result.Success:
 		q.MarkDone(job.SourcePath)
-		// Clear the failure record next to the FINAL output path. This
-		// used to point at the .processing staging copy, where no
-		// sidecar was ever written — a silent no-op, and exactly the
-		// staging-path drift ADR 0001 documented.
-		if err := state.Remove(state.SidecarPath(finalOutputPath)); err != nil {
+		// Clear the failure record at its sidecar location (the work
+		// root, or next to the FINAL output when none is configured —
+		// ADR 0011). This used to point at the .processing staging
+		// copy, where no sidecar was ever written — a silent no-op,
+		// and exactly the staging-path drift ADR 0001 documented.
+		if err := state.Remove(paths.Sidecar(finalOutputPath)); err != nil {
 			log.Printf("warning: removing failure sidecar failed: file=%s err=%v", job.SourcePath, err)
 		}
 		// Move the encoded file from /output/.processing/... to its final
@@ -480,7 +679,7 @@ func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, pat
 		// restart restores attempts and parked status (ADR 0002). A
 		// source-change cancel must NOT reach this branch — cancellations
 		// are re-processed fresh, never counted as failures.
-		writeSidecar(job, finalOutputPath, result.FormatError(job.SourcePath))
+		writeSidecar(job, paths, finalOutputPath, result.FormatError(job.SourcePath))
 		// Remove the partial processing file so the job can be retried
 		// without the old file interfering.
 		if err := os.Remove(job.OutputPath); err != nil && !os.IsNotExist(err) {

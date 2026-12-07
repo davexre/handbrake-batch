@@ -893,3 +893,61 @@ func TestReencodeAndForgetThroughMapping(t *testing.T) {
 		t.Error("forget left the job parked")
 	}
 }
+
+// The commands' durable halves go through the work root (ADR 0011):
+// Hold's sidecar lands at the WORK location, and Re-arm clears it
+// there — the legacy location next to the output stays clean.
+func TestHoldAndRearmThroughWorkRoot(t *testing.T) {
+	input, output := t.TempDir(), t.TempDir()
+	work := t.TempDir()
+	processing := filepath.Join(work, ".processing")
+
+	jrnl, err := journal.Open(filepath.Join(work, ".history.jsonl"), 100)
+	if err != nil {
+		t.Fatalf("journal.Open: %v", err)
+	}
+	paths := discovery.NewPaths(input, output, processing)
+	paths.SetWorkRoot(work)
+	q := queue.NewQueue()
+	s := New(Deps{
+		Queue:        q,
+		Journal:      jrnl,
+		Inflight:     inflight.New(),
+		Planner:      discovery.New(paths, 3, jrnl, q),
+		Poller:       poller.New(input, 3, nil, nil),
+		StabilitySec: 3,
+		Paths:        paths,
+	})
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(ts.Close)
+
+	source := filepath.Join(input, "movie.mkv")
+	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	q.Enqueue(source, filepath.Join(processing, "movie.m4v"), "movie.mkv", false)
+
+	var status map[string]string
+	if resp := postJSON(t, ts.URL+"/api/hold", `{"source_path":"`+source+`"}`, &status); resp.StatusCode != http.StatusOK {
+		t.Fatalf("hold = %d %v, want 200", resp.StatusCode, status)
+	}
+
+	workSidecar := filepath.Join(work, "movie.m4v.failed")
+	heldRec, err := state.Load(workSidecar)
+	if err != nil {
+		t.Fatalf("no held sidecar at the work root: %v", err)
+	}
+	if !heldRec.Held {
+		t.Errorf("held sidecar = %+v, want the held flag", heldRec)
+	}
+	if _, err := os.Stat(filepath.Join(output, "movie.mkv.failed")); !os.IsNotExist(err) {
+		t.Errorf("hold wrote next to the output despite the work root: %v", err)
+	}
+
+	if resp := postJSON(t, ts.URL+"/api/rearm", `{"source_path":"`+source+`"}`, &status); resp.StatusCode != http.StatusOK {
+		t.Fatalf("rearm = %d %v, want 200", resp.StatusCode, status)
+	}
+	if _, err := os.Stat(workSidecar); !os.IsNotExist(err) {
+		t.Errorf("re-arm left the held sidecar at the work root: %v", err)
+	}
+}
