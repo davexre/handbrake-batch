@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -55,6 +56,89 @@ func TestSkipExistingOnStartEnvAndJSONOverride(t *testing.T) {
 		}
 		if !cfg.SkipExistingOnStart {
 			t.Error("the config.json override was lost with no env set")
+		}
+	})
+}
+
+// OUTPUT_MAPPINGS is config.json's first structured key (ADR 0010): a
+// list, so it has no env form, and a malformed list is a hard error —
+// the rules decide where files get written, so half-read rules are
+// worse than none (the flat keys skip malformed values silently,
+// matching their env-var fallbacks; a list has no fallback).
+func TestOutputMappingsFromConfigJSON(t *testing.T) {
+	t.Setenv("INPUT_DIR", t.TempDir())
+	t.Setenv("OUTPUT_DIR", t.TempDir())
+	t.Setenv("CONFIG_DIR", t.TempDir())
+	dir, _ := os.LookupEnv("CONFIG_DIR")
+
+	t.Run("absent means no mapping", func(t *testing.T) {
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.OutputMappings != nil {
+			t.Errorf("want no rules by default, got %+v", cfg.OutputMappings)
+		}
+	})
+
+	t.Run("parses in order", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(dir, "config.json"),
+			[]byte(`{"OUTPUT_MAPPINGS": [{"match": "^movies/", "replace": "Movies/"}, {"match": "^tv/", "replace": "TV Shows/"}]}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		want := []OutputMappingSpec{
+			{Match: "^movies/", Replace: "Movies/"},
+			{Match: "^tv/", Replace: "TV Shows/"},
+		}
+		if len(cfg.OutputMappings) != len(want) {
+			t.Fatalf("want %d rules, got %+v", len(want), cfg.OutputMappings)
+		}
+		for i, spec := range cfg.OutputMappings {
+			if spec != want[i] {
+				t.Errorf("rule %d = %+v, want %+v (order is the precedence)", i+1, spec, want[i])
+			}
+		}
+	})
+
+	t.Run("empty list means no mapping", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(dir, "config.json"),
+			[]byte(`{"OUTPUT_MAPPINGS": []}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if len(cfg.OutputMappings) != 0 {
+			t.Errorf("an empty list must map nothing, got %+v", cfg.OutputMappings)
+		}
+	})
+
+	t.Run("malformed list is a hard error", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(dir, "config.json"),
+			[]byte(`{"OUTPUT_MAPPINGS": "^movies/"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(); err == nil {
+			t.Fatal("a scalar where the rule list belongs must fail Load, not pass silently")
+		}
+	})
+
+	t.Run("empty match is refused with the rule number", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(dir, "config.json"),
+			[]byte(`{"OUTPUT_MAPPINGS": [{"match": "^tv/", "replace": "TV Shows/"}, {"match": "", "replace": "x"}]}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load()
+		if err == nil {
+			t.Fatal("an empty match must fail Load")
+		}
+		if !strings.Contains(err.Error(), "rule 2") {
+			t.Errorf("the error must name rule 2, got: %v", err)
 		}
 	})
 }

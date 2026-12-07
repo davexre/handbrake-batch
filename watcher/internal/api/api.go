@@ -357,6 +357,13 @@ func (s *Server) serveHold(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &body) {
 		return
 	}
+	// The mapping guard (ADR 0010) runs before any mutation: a held
+	// sidecar at a path the rules push outside the output tree would
+	// both write there and resurrect the hold on every restart.
+	if !s.mappable(body.SourcePath) {
+		s.refuseUnmappable(w, body.SourcePath)
+		return
+	}
 	job, ok := s.deps.Queue.MarkHeld(body.SourcePath, holdReason)
 	if !ok {
 		writeJSON(w, http.StatusConflict, map[string]string{
@@ -457,6 +464,13 @@ func (s *Server) serveRearm(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &body) {
 		return
 	}
+	// The mapping guard (ADR 0010) runs before the queue mutation: a
+	// re-armed job would encode to its mapped path, and a failure
+	// sidecar would be written there.
+	if !s.mappable(body.SourcePath) {
+		s.refuseUnmappable(w, body.SourcePath)
+		return
+	}
 	if !s.deps.Queue.Rearm(body.SourcePath) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no parked job for that source"})
 		return
@@ -498,6 +512,14 @@ func (s *Server) serveReencode(w http.ResponseWriter, r *http.Request) {
 	// against this output dies with the command, matching the
 	// planner's re-arm semantics.
 	rel := s.deps.Paths.Relative(rec.SourcePath)
+	// The mapping guard (ADR 0010): rules may have changed since this
+	// completion was journaled, and the fresh cycle must not encode —
+	// nor write its failure records — at a path the current rules push
+	// outside the output tree.
+	if !s.mappable(rec.SourcePath) {
+		s.refuseUnmappable(w, rec.SourcePath)
+		return
+	}
 	processing := s.deps.Paths.Processing(rel)
 	if err := state.Remove(state.SidecarPath(s.deps.Paths.Final(rel))); err != nil {
 		log.Printf("warning: clearing sidecar on re-encode failed: file=%s err=%v", rec.SourcePath, err)
@@ -521,6 +543,14 @@ func (s *Server) serveReencode(w http.ResponseWriter, r *http.Request) {
 func (s *Server) serveForget(w http.ResponseWriter, r *http.Request) {
 	var body sourcePathBody
 	if !decodeBody(w, r, &body) {
+		return
+	}
+	// The mapping guard (ADR 0010): Forget writes a sidecar clear and
+	// a journal entry at the mapped final path — a rule that maps this
+	// source outside the output tree makes both unwritable, and the
+	// drop must not half-happen.
+	if !s.mappable(body.SourcePath) {
+		s.refuseUnmappable(w, body.SourcePath)
 		return
 	}
 	rel := s.deps.Paths.Relative(body.SourcePath)
@@ -564,6 +594,27 @@ func (s *Server) serveForget(w http.ResponseWriter, r *http.Request) {
 }
 
 // --- Plumbing ---
+
+// mappable reports whether the current OUTPUT_MAPPINGS rules keep a
+// source inside the output tree (ADR 0010). The command handlers
+// check before any mutation, mirroring the planner's classification
+// guard: an unmappable file gets no queue change, no sidecar, no
+// journal entry.
+func (s *Server) mappable(sourcePath string) bool {
+	rel := s.deps.Paths.Relative(sourcePath)
+	_, ok := s.deps.Paths.OutputRel(rel)
+	return ok
+}
+
+// refuseUnmappable answers a command whose mapped path would escape
+// the output tree: 409, naming the fix, exactly like the other
+// state-conflict refusals.
+func (s *Server) refuseUnmappable(w http.ResponseWriter, sourcePath string) {
+	log.Printf("refusing command: OUTPUT_MAPPINGS maps it outside the output tree: file=%s", sourcePath)
+	writeJSON(w, http.StatusConflict, map[string]string{
+		"error": "the configured OUTPUT_MAPPINGS map this source outside the output tree — fix the rule",
+	})
+}
 
 // decodeBody reads a small JSON request body into v, answering 400 on
 // malformed input.

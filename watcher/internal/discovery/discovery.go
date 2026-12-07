@@ -140,6 +140,19 @@ func (p *Planner) SkipCount() int64 {
 // and enqueues, restores, re-arms, or skips it accordingly.
 func (p *Planner) OnStable(sourcePath string) {
 	rel := p.paths.Relative(sourcePath)
+
+	// The output mapping guards first (ADR 0010): a file whose
+	// winning rule maps it outside the output tree can never be
+	// encoded under this config, and none of its state may be
+	// written — the journal, the sidecar, and the output itself all
+	// key on the mapped path. Refuse and classify nothing; the log
+	// names file and result on every rediscovery, because a broken
+	// rule stays broken until someone reads it.
+	if mapped, ok := p.paths.OutputRel(rel); !ok {
+		log.Printf("refusing file: OUTPUT_MAPPINGS maps it outside the output tree: file=%s rel=%s mapped=%q — fix the rule or the filename",
+			sourcePath, rel, mapped)
+		return
+	}
 	final := p.paths.Final(rel)
 	processing := p.paths.Processing(rel)
 
