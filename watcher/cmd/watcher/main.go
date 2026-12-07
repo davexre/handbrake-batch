@@ -117,12 +117,18 @@ func main() {
 		log.Printf("warning: failed to create processing dir %s: %v", processingDir, err)
 	}
 
+	// Paths owns every input/output derivation (ADR 0010): the
+	// planner, the census, the API command handlers, and the worker
+	// all hold this one instance, so where a file lands can never be
+	// derived two ways.
+	paths := discovery.NewPaths(cfg.InputDir, cfg.OutputDir, processingDir)
+
 	// The planner owns the durable-state decision tree for each stable
 	// file (ADR 0002): skip via the journal oracle, inferred completion
 	// for pre-journal outputs, sidecar restore with the attempt budget,
 	// or re-arm on source change. It is the single seam between the
 	// poller and the queue — neither knows about the other's state.
-	planner := discovery.New(cfg.InputDir, cfg.OutputDir, processingDir, cfg.MaxAttempts, jrnl, q)
+	planner := discovery.New(paths, cfg.MaxAttempts, jrnl, q)
 
 	// inflight tracks encodes currently running so that a source-file
 	// change (e.g. a Sonarr quality upgrade replacing the file mid-encode)
@@ -149,7 +155,7 @@ func main() {
 	// Start worker pool.
 	for i := 0; i < cfg.MaxJobs; i++ {
 		wg.Add(1)
-		go worker(i, q, enc, cfg, workerStop, &wg, tracker, jrnl)
+		go worker(i, q, enc, cfg, paths, workerStop, &wg, tracker, jrnl)
 	}
 
 	heartbeatPath := filepath.Join(cfg.OutputDir, ".heartbeat")
@@ -178,15 +184,13 @@ func main() {
 	apiSrv := &http.Server{
 		Addr: fmt.Sprintf(":%d", cfg.APIPort),
 		Handler: api.New(api.Deps{
-			Queue:         q,
-			Journal:       jrnl,
-			Inflight:      tracker,
-			Planner:       planner,
-			Poller:        p,
+			Queue:        q,
+			Journal:      jrnl,
+			Inflight:     tracker,
+			Planner:      planner,
+			Poller:       p,
 			StabilitySec:  cfg.StabilitySec,
-			InputDir:      cfg.InputDir,
-			OutputDir:     cfg.OutputDir,
-			ProcessingDir: processingDir,
+			Paths:        paths,
 		}).Handler(),
 	}
 	go func() {
@@ -272,7 +276,7 @@ func resolvePresetFile(configured, builtin string) string {
 }
 
 // worker dequeues jobs and encodes them in a loop until stop is closed.
-func worker(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, stop <-chan struct{}, wg *sync.WaitGroup, tracker *inflight.Tracker, jrnl *journal.Journal) {
+func worker(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, paths *discovery.Paths, stop <-chan struct{}, wg *sync.WaitGroup, tracker *inflight.Tracker, jrnl *journal.Journal) {
 	defer wg.Done()
 	log.Printf("worker started: id=%d", id)
 
@@ -290,7 +294,7 @@ func worker(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, sto
 			continue
 		}
 
-		runJob(id, q, enc, cfg, stop, job, tracker, jrnl)
+		runJob(id, q, enc, cfg, paths, stop, job, tracker, jrnl)
 	}
 }
 
@@ -315,15 +319,14 @@ func writeSidecar(job *queue.Job, finalOutputPath, lastError string) {
 // queue. It returns when the job is finished (one way or another), so
 // deferred cleanup runs per job rather than accumulating across the
 // worker's loop iterations.
-func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, stop <-chan struct{}, job *queue.Job, tracker *inflight.Tracker, jrnl *journal.Journal) {
+func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, paths *discovery.Paths, stop <-chan struct{}, job *queue.Job, tracker *inflight.Tracker, jrnl *journal.Journal) {
 	log.Printf("encoding: worker=%d file=%s", id, job.SourcePath)
 
-	// Final output path (under /output/<mirrored-path>), derived from the
-	// job's relative path. The encoding writes to /output/.processing/...
-	// first, then gets moved here on success. Both paths come from the
-	// shared discovery derivations so the worker, the planner, and the
-	// API can never disagree about them.
-	finalOutputPath := discovery.FinalOutputPath(cfg.OutputDir, job.RelativePath)
+	// Final output path, derived through the shared Paths so the
+	// worker, the planner, and the API can never disagree about it
+	// (ADR 0010). The encoding writes to the .processing staging copy
+	// first, then gets moved here on success.
+	finalOutputPath := paths.Final(job.RelativePath)
 
 	// The completion journal records the source as it stood at encode
 	// start (ADR 0002: size+mtime at encode time); the skip oracle

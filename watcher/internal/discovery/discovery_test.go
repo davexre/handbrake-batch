@@ -41,7 +41,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatalf("journal.Open: %v", err)
 	}
 	q := queue.NewQueue()
-	p := New(input, output, processing, maxAttempts, jrnl, q)
+	p := New(NewPaths(input, output, processing), maxAttempts, jrnl, q)
 
 	f := &fixture{
 		p: p, q: q, jrnl: jrnl,

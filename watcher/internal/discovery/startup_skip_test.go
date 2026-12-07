@@ -211,7 +211,7 @@ func TestCensusMarksNestedPathsInFreshTree(t *testing.T) {
 		t.Fatalf("journal.Open: %v", err)
 	}
 	q := queue.NewQueue()
-	p := New(input, output, processing, maxAttempts, jrnl, q)
+	p := New(NewPaths(input, output, processing), maxAttempts, jrnl, q)
 
 	source := filepath.Join(input, "The Chosen", "Season 06", "E01.mkv")
 	if err := os.MkdirAll(filepath.Dir(source), 0o775); err != nil {
