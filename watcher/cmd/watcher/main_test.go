@@ -558,3 +558,194 @@ func TestRunJobMappedOutputPublishesToRewrittenTree(t *testing.T) {
 		t.Errorf("journal SourcePath = %q, want the source", rec.SourcePath)
 	}
 }
+
+// adoptWorkRoot (ADR 0011): the startup that first sees a work root
+// migrates the legacy state out of the output tree — sidecars through
+// state's own Load/Save (parent dirs created, the nested-sidecar
+// lesson), the journal and the census marker whole, the staging
+// partials tree-shaped — copy-by-content then remove, never a
+// rename, because the work root may be its own mount.
+func TestAdoptWorkRootMovesLegacyState(t *testing.T) {
+	output, work := t.TempDir(), t.TempDir()
+
+	// Legacy sidecar next to a nested output, carrying a HELD flag —
+	// the load-bearing durability an adoption must not drop.
+	nested := filepath.Join(output, "Movies", "Night.m4v")
+	if err := os.MkdirAll(filepath.Dir(nested), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.Save(state.SidecarPath(nested), &state.FailureRecord{
+		SourcePath: "/input/movies/Night.mkv",
+		Attempts:   1,
+		LastError:  "held by operator",
+		Held:       true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A legacy journal and census marker at the output root.
+	if err := os.WriteFile(filepath.Join(output, ".history.jsonl"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(output, ".startup-skip.done"), []byte("2026-12-06\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A stale staging partial.
+	if err := os.MkdirAll(filepath.Join(output, ".processing", "Movies"), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(output, ".processing", "Movies", "Night.m4v"), []byte("partial"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A stale heartbeat from the pre-relocation loop.
+	if err := os.WriteFile(filepath.Join(output, ".heartbeat"), []byte("2026-12-06T00:00:00Z"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	adoptWorkRoot(output, work)
+
+	// The held sidecar survived the move, contents intact.
+	rec, err := state.Load(filepath.Join(work, "Movies", "Night.m4v.failed"))
+	if err != nil || !rec.Held || rec.Attempts != 1 {
+		t.Fatalf("held sidecar after adoption = %+v err=%v, want Held with attempts=1 at the work root", rec, err)
+	}
+	if _, err := os.Stat(state.SidecarPath(nested)); !os.IsNotExist(err) {
+		t.Errorf("legacy sidecar left in the output tree: %v", err)
+	}
+	// Journal and marker moved; staging partial moved tree-shaped.
+	for _, p := range []string{
+		filepath.Join(work, ".history.jsonl"),
+		filepath.Join(work, ".startup-skip.done"),
+		filepath.Join(work, ".processing", "Movies", "Night.m4v"),
+	} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("missing after adoption: %s: %v", p, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(output, ".history.jsonl")); !os.IsNotExist(err) {
+		t.Errorf("legacy journal left in the output tree: %v", err)
+	}
+	// The heartbeat is removed, not moved: it is transient, and the
+	// poller writes a fresh one at the work root.
+	if _, err := os.Stat(filepath.Join(output, ".heartbeat")); !os.IsNotExist(err) {
+		t.Errorf("stale heartbeat left in the output tree: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(work, ".heartbeat")); !os.IsNotExist(err) {
+		t.Errorf("adoption must not fabricate a heartbeat — the poller owns it: %v", err)
+	}
+
+	// Idempotent: a second adoption finds nothing and breaks nothing.
+	adoptWorkRoot(output, work)
+	rec, err = state.Load(filepath.Join(work, "Movies", "Night.m4v.failed"))
+	if err != nil || !rec.Held {
+		t.Fatalf("second adoption disturbed the work root: %+v err=%v", rec, err)
+	}
+}
+
+// A work root nested inside the output tree is legal, and the
+// migration must skip it — re-rooting the work tree onto itself
+// would double paths.
+func TestAdoptWorkRootSkipsNestedWorkRoot(t *testing.T) {
+	output := t.TempDir()
+	work := filepath.Join(output, ".work")
+	if err := os.MkdirAll(work, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	// A sidecar already living under the work root: must stay put.
+	inside := filepath.Join(work, "Movies", "Night.m4v.failed")
+	if err := os.MkdirAll(filepath.Dir(inside), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.Save(inside, &state.FailureRecord{Attempts: 1, LastError: "boom"}); err != nil {
+		t.Fatal(err)
+	}
+	// A legacy sidecar OUTSIDE the work root still moves.
+	legacy := filepath.Join(output, "Movies", "Day.m4v")
+	if err := os.MkdirAll(filepath.Dir(legacy), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.Save(state.SidecarPath(legacy), &state.FailureRecord{Attempts: 2, LastError: "old"}); err != nil {
+		t.Fatal(err)
+	}
+
+	adoptWorkRoot(output, work)
+
+	rec, err := state.Load(inside)
+	if err != nil || rec.LastError != "boom" {
+		t.Fatalf("the work root's own sidecar was disturbed: %+v err=%v", rec, err)
+	}
+	if _, err := os.Stat(filepath.Join(work, "Movies", "Night.m4v.failed.failed")); !os.IsNotExist(err) {
+		t.Error("the migration doubled a work-root path onto itself")
+	}
+	moved, err := state.Load(filepath.Join(work, "Movies", "Day.m4v.failed"))
+	if err != nil || moved.Attempts != 2 {
+		t.Fatalf("legacy sidecar outside the work root did not move: %+v err=%v", moved, err)
+	}
+}
+
+// A present work-side state file is authoritative: the legacy one
+// stays where it is rather than overwriting state the deployment
+// already wrote under relocation.
+func TestAdoptWorkRootKeepsExistingWorkJournal(t *testing.T) {
+	output, work := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(work, ".history.jsonl"), []byte("work-side\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(output, ".history.jsonl"), []byte("legacy\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	adoptWorkRoot(output, work)
+
+	data, err := os.ReadFile(filepath.Join(work, ".history.jsonl"))
+	if err != nil || string(data) != "work-side\n" {
+		t.Fatalf("the work-side journal was overwritten: %q err=%v", data, err)
+	}
+}
+
+// runJob's failure budget lands at the work root (ADR 0011) — never
+// next to the output — and restores from there.
+func TestRunJobFailureSidecarAtWorkRoot(t *testing.T) {
+	input, output, work := t.TempDir(), t.TempDir(), t.TempDir()
+	cfg := &config.Config{InputDir: input, OutputDir: output, MaxAttempts: 5, StabilitySec: 1}
+	jrnl, err := journal.Open(filepath.Join(work, ".history.jsonl"), 100)
+	if err != nil {
+		t.Fatalf("journal.Open: %v", err)
+	}
+	source := filepath.Join(input, "movie.mkv")
+	if err := os.WriteFile(source, []byte("fake media"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	paths := discovery.NewPaths(input, output, filepath.Join(work, ".processing"))
+	paths.SetWorkRoot(work)
+
+	// exit 3 (a failure — exit 1 is the skip contract), as the
+	// existing failure test uses.
+	hb := writeScript(t, strings.Join([]string{
+		`printf '%s\r' 'Encoding: task 1 of 1, 12.5 %'`,
+		`echo 'ERROR: could not read the source'`,
+		`exit 3`,
+	}, "\n"))
+	enc := newTestEncoder(t, hb)
+	stop := make(chan struct{})
+	q := queue.NewQueue()
+	q.Enqueue(source, paths.Processing("movie.mkv"), "movie.mkv", false)
+	job := q.Dequeue()
+	if job == nil {
+		t.Fatal("setup: job did not dequeue")
+	}
+
+	runJob(0, q, enc, cfg, paths, stop, job, inflight.New(), jrnl)
+
+	workSidecar := filepath.Join(work, "movie.m4v.failed")
+	rec, err := state.Load(workSidecar)
+	if err != nil {
+		t.Fatalf("no failure sidecar at the work root: %v", err)
+	}
+	if rec.Attempts != 1 {
+		t.Errorf("sidecar attempts = %d, want 1", rec.Attempts)
+	}
+	if _, err := os.Stat(filepath.Join(output, "movie.m4v.failed")); !os.IsNotExist(err) {
+		t.Errorf("the failure sidecar landed next to the output despite the work root: %v", err)
+	}
+}

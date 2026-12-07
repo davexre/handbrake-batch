@@ -373,7 +373,7 @@ func (s *Server) serveHold(w http.ResponseWriter, r *http.Request) {
 	}
 	rel := s.deps.Paths.Relative(body.SourcePath)
 	final := s.deps.Paths.Final(rel)
-	if err := state.Save(state.SidecarPath(final), &state.FailureRecord{
+	if err := state.Save(s.deps.Paths.Sidecar(final), &state.FailureRecord{
 		SourcePath: body.SourcePath,
 		Attempts:   job.Attempts,
 		LastError:  holdReason,
@@ -479,7 +479,7 @@ func (s *Server) serveRearm(w http.ResponseWriter, r *http.Request) {
 	// output — the same semantics as a source-change re-arm in the
 	// planner, so a restart cannot resurrect the parked state.
 	rel := s.deps.Paths.Relative(body.SourcePath)
-	if err := state.Remove(state.SidecarPath(s.deps.Paths.Final(rel))); err != nil {
+	if err := state.Remove(s.deps.Paths.Sidecar(s.deps.Paths.Final(rel))); err != nil {
 		log.Printf("warning: clearing sidecar on re-arm failed: file=%s err=%v", body.SourcePath, err)
 	}
 	log.Printf("re-arm by operator command: file=%s", body.SourcePath)
@@ -521,7 +521,7 @@ func (s *Server) serveReencode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	processing := s.deps.Paths.Processing(rel)
-	if err := state.Remove(state.SidecarPath(s.deps.Paths.Final(rel))); err != nil {
+	if err := state.Remove(s.deps.Paths.Sidecar(s.deps.Paths.Final(rel))); err != nil {
 		log.Printf("warning: clearing sidecar on re-encode failed: file=%s err=%v", rec.SourcePath, err)
 	}
 	s.deps.Queue.Enqueue(rec.SourcePath, processing, rel, true)
@@ -571,7 +571,7 @@ func (s *Server) serveForget(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if err := state.Remove(state.SidecarPath(final)); err != nil {
+	if err := state.Remove(s.deps.Paths.Sidecar(final)); err != nil {
 		log.Printf("warning: clearing sidecar on forget failed: file=%s err=%v", body.SourcePath, err)
 	}
 	if info, err := os.Stat(body.SourcePath); err == nil {

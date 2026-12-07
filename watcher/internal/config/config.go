@@ -52,6 +52,15 @@ type Config struct {
 	// config.json's first structured key; every other key still
 	// mirrors an env var name.
 	OutputMappings []OutputMappingSpec
+	// WorkDir is the work root (ADR 0011): where the watcher keeps
+	// everything that is not an output — the .processing staging
+	// tree, .failed sidecars, the journal, the heartbeat, and the
+	// startup-census marker — mirroring the output tree's
+	// structure. Empty means OUTPUT_DIR: a deployment that sets
+	// nothing is byte-identical to the pre-option layout, and the
+	// startup that first sees a different value migrates the legacy
+	// state files into it.
+	WorkDir string
 }
 
 // OutputMappingSpec is one OUTPUT_MAPPINGS rule exactly as written in
@@ -152,6 +161,7 @@ func Load() (*Config, error) {
 		HistoryMaxEntries:   envInt("HISTORY_MAX_ENTRIES", journal.DefaultMaxEntries),
 		APIPort:             envInt("API_PORT", 8080),
 		SkipExistingOnStart: envBool("SKIP_EXISTING_ON_START"),
+		WorkDir:             envOrDefault("WORK_DIR"),
 	}
 
 	// Apply config.json overrides only for env vars that are not explicitly
@@ -176,6 +186,14 @@ func Load() (*Config, error) {
 			}
 			cfg.OutputMappings = specs
 		}
+	}
+
+	// The work root defaults to the output tree (ADR 0011): an unset
+	// WORK_DIR means the pre-option layout, sidecars next to outputs
+	// and all. Resolved after every override source so the default
+	// follows wherever OUTPUT_DIR ended up.
+	if cfg.WorkDir == "" {
+		cfg.WorkDir = cfg.OutputDir
 	}
 
 	return cfg, nil
@@ -303,6 +321,7 @@ func jsonKeys() []flatOverride {
 			c.APIPort = n
 			return nil
 		}},
+		{"WORK_DIR", func(c *Config, v string) error { c.WorkDir = v; return nil }},
 	}
 }
 

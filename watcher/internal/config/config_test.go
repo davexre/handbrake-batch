@@ -142,3 +142,71 @@ func TestOutputMappingsFromConfigJSON(t *testing.T) {
 		}
 	})
 }
+
+// WORK_DIR follows the house env-var pattern (ADR 0011): unset means
+// the output tree — the pre-option layout — and the default follows
+// wherever OUTPUT_DIR ends up, env or json.
+func TestWorkDirEnvAndJSONOverride(t *testing.T) {
+	out := t.TempDir()
+	t.Setenv("INPUT_DIR", t.TempDir())
+	t.Setenv("OUTPUT_DIR", out)
+	t.Setenv("CONFIG_DIR", t.TempDir())
+	dir, _ := os.LookupEnv("CONFIG_DIR")
+
+	t.Run("unset defaults to the output tree", func(t *testing.T) {
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.WorkDir != out {
+			t.Errorf("WorkDir = %q, want the output dir %q", cfg.WorkDir, out)
+		}
+	})
+
+	t.Run("json sets a separate work root", func(t *testing.T) {
+		work := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "config.json"),
+			[]byte(`{"WORK_DIR": "`+work+`"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.WorkDir != work {
+			t.Errorf("WorkDir = %q, want the json value %q", cfg.WorkDir, work)
+		}
+	})
+
+	t.Run("the default follows a json OUTPUT_DIR", func(t *testing.T) {
+		t.Setenv("OUTPUT_DIR", "") // let the json value win
+		out2 := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "config.json"),
+			[]byte(`{"OUTPUT_DIR": "`+out2+`"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.WorkDir != out2 {
+			t.Errorf("WorkDir = %q, want to follow OUTPUT_DIR to %q", cfg.WorkDir, out2)
+		}
+	})
+
+	t.Run("env beats json", func(t *testing.T) {
+		work := t.TempDir()
+		t.Setenv("WORK_DIR", work)
+		if err := os.WriteFile(filepath.Join(dir, "config.json"),
+			[]byte(`{"WORK_DIR": "/nowhere"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.WorkDir != work {
+			t.Errorf("WorkDir = %q, want the env value %q", cfg.WorkDir, work)
+		}
+	})
+}

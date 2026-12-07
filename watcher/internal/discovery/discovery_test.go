@@ -569,3 +569,110 @@ func TestOnStableRefusesUnmappable(t *testing.T) {
 		t.Errorf("census wrote a startup-skip sidecar for an unmappable file: %v", err)
 	}
 }
+
+// The durable state reads and writes through the work root (ADR 0011):
+// a held sidecar planted at its WORK location restores as parked —
+// the load-bearing durability, since holds are operator commands —
+// and a failure budget restores from there too, while nothing ever
+// lands next to the output again.
+func TestOnStableRestoresDurableStateFromWorkRoot(t *testing.T) {
+	input, output, work, processing := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	jrnl, err := journal.Open(filepath.Join(work, ".history.jsonl"), 100)
+	if err != nil {
+		t.Fatalf("journal.Open: %v", err)
+	}
+	q := queue.NewQueue()
+	paths := NewPaths(input, output, processing)
+	paths.SetWorkRoot(work)
+	p := New(paths, maxAttempts, jrnl, q)
+
+	source := filepath.Join(input, "movies", "Night.mkv")
+	if err := os.MkdirAll(filepath.Dir(source), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	final := filepath.Join(output, "movies", "Night.m4v")
+	workSidecar := paths.Sidecar(final)
+	if want := filepath.Join(work, "movies", "Night.m4v.failed"); workSidecar != want {
+		t.Fatalf("Sidecar = %q, want %q", workSidecar, want)
+	}
+
+	// A held record at the WORK location: the hold must survive this
+	// restart-by-classification exactly as it survives a restart.
+	if err := state.Save(workSidecar, &state.FailureRecord{
+		SourcePath: source,
+		Attempts:   1,
+		LastError:  "held by operator",
+		Held:       true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p.OnStable(source)
+	if !q.IsParked(source) {
+		t.Fatal("held sidecar at the work root did not restore as parked")
+	}
+	if job := q.Dequeue(); job != nil {
+		t.Fatalf("restored held job dequeued: %+v", job)
+	}
+
+	// A failure budget at the work location restores pending with its
+	// attempts — the other half of ADR 0002 through ADR 0011.
+	if err := state.Save(workSidecar, &state.FailureRecord{
+		SourcePath: source,
+		Attempts:   2,
+		LastError:  "boom",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	q2 := queue.NewQueue()
+	p2 := New(paths, maxAttempts, jrnl, q2)
+	p2.OnStable(source)
+	job := q2.Dequeue()
+	if job == nil {
+		t.Fatal("failed sidecar at the work root did not restore to the queue")
+	}
+	if job.Attempts != 2 {
+		t.Errorf("Attempts = %d, want 2 preserved from the work-root sidecar", job.Attempts)
+	}
+
+	// Nothing ever landed next to the output.
+	if _, err := os.Stat(state.SidecarPath(final)); !os.IsNotExist(err) {
+		t.Errorf("a sidecar appeared next to the output despite the work root: %v", err)
+	}
+}
+
+// The census writes its startup-skip mark at the work location
+// (ADR 0011): the durable record follows the work root, and the
+// legacy location stays clean.
+func TestCensusMarksAtWorkRoot(t *testing.T) {
+	input, output, work, processing := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	jrnl, err := journal.Open(filepath.Join(work, ".history.jsonl"), 100)
+	if err != nil {
+		t.Fatalf("journal.Open: %v", err)
+	}
+	q := queue.NewQueue()
+	paths := NewPaths(input, output, processing)
+	paths.SetWorkRoot(work)
+	p := New(paths, maxAttempts, jrnl, q)
+
+	source := filepath.Join(input, "nested", "E01.mkv")
+	if err := os.MkdirAll(filepath.Dir(source), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	p.OnStartupCensus(source)
+
+	want := filepath.Join(work, "nested", "E01.m4v.failed")
+	rec, err := state.Load(want)
+	if err != nil || !rec.StartupSkipped {
+		t.Fatalf("census mark at the work root = %+v err=%v, want a startup_skipped record at %s", rec, err, want)
+	}
+	if _, err := os.Stat(filepath.Join(output, "nested", "E01.m4v.failed")); !os.IsNotExist(err) {
+		t.Errorf("the census wrote next to the output despite the work root: %v", err)
+	}
+}

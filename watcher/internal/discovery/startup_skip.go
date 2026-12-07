@@ -66,7 +66,7 @@ func (p *Planner) OnStartupCensus(sourcePath string) {
 	// rule): a held sidecar, a failure sidecar — whose restore
 	// re-queues an unspent budget exactly as specified — or an
 	// existing startup-skip record all defer to the normal flow.
-	if _, err := os.Stat(state.SidecarPath(final)); err == nil {
+	if _, err := os.Stat(p.paths.Sidecar(final)); err == nil {
 		return
 	}
 
@@ -92,7 +92,7 @@ func (p *Planner) OnStartupCensus(sourcePath string) {
 	// started work at startup. Mark it — the sidecar carries the skip
 	// across restarts, the queue restores it into the blue list, and
 	// Re-arm or a source change releases it (both clear the sidecar).
-	if err := state.Save(state.SidecarPath(final), &state.FailureRecord{
+	if err := state.Save(p.paths.Sidecar(final), &state.FailureRecord{
 		SourcePath:     sourcePath,
 		StartupSkipped: true,
 		LastFailed:     state.Now().Format(time.RFC3339),
