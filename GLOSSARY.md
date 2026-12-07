@@ -37,8 +37,12 @@ Encode to `<output>/.processing/…` then `mv` into the final path so consumers 
 _Avoid_: temp rename, publish
 
 **Input / Output**:
-The watched source folder and the published destination folder; output mirrors input's relative directory structure.
+The watched source folder and the published destination folder; output mirrors input's relative directory structure unless an output mapping rule rewrites it.
 _Avoid_: in, out, source, dest (ambiguous with single files)
+
+**Output mapping**:
+The ordered regex rules in config.json's `OUTPUT_MAPPINGS` list (ADR 0010) that rewrite an input-relative path to its output-relative path — first match wins, a path no rule matches mirrors, the `.m4v` extension swap always applies last.
+_Avoid_: path aliasing, routing, rewrite table
 
 **Job**:
 A single input file tracked through the watcher's queue, from discovery to encode to publish or park.
