@@ -17,7 +17,7 @@ before planning anything — it is the status source of truth.
 | 8 | Two-slot audio contract enforced — the preset's audio slots translated to CLI flags (issue #36) | [ADR 0008](adr/0008-audio-slot-cli-translation.md) | #37 | Merged 2026-12-05; the soak's mediainfo confirmed the contract on real files (EAC3/Atmos passthrough + AAC pair) — files encoded by the old pipeline keep their two-AAC layout until re-encoded by hand |
 | 9 | Startup skip — ignore the tree present at the option's first activation, durably (issue #38) | [ADR 0009](adr/0009-startup-skip.md) | #39 | Merged 2026-12-05; the real soak caught the nested-sidecar blind spot before merge — state.Save owns sidecar parent directories now |
 | 10 | Output mapping — ordered regex rules rewrite input-relative paths into a differently-structured output tree (issue #40) | [ADR 0010](adr/0010-output-mapping.md) | #45 | In flight |
-| 11 | Work root — `.processing`, sidecars, journal, heartbeat, and census marker relocate under one optional `WORK_DIR`, migrated at first activation (issue #41) | [ADR 0011](adr/0011-state-relocation-work-root.md) | — | In flight |
+| 11 | Work root — `.processing`, sidecars, journal, heartbeat, and census marker relocate under one optional `WORK_DIR`, migrated at first activation (issue #41) | [ADR 0011](adr/0011-state-relocation-work-root.md) | #46 | In flight |
 
 Unsequenced future-work ideas live in GitHub Issues, labeled
 [`parking-lot`](https://github.com/davexre/handbrake-batch/issues?q=is%3Aissue+is%3Aopen+label%3Aparking-lot)
