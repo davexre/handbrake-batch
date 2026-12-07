@@ -27,7 +27,9 @@ optional GPU (VAAPI via `/dev/dri`) with a build arg.
    subtitles burned, Foreign Audio Scan fallback); HandBrakeCLI then encodes
    it with the configured preset.
 5. **Publish** — Encodes land in `<output>/.processing/…` and are atomically
-   `mv`ed into their final mirrored path, so consumers never see a partial file.
+   `mv`ed into their final path — mirrored from the input tree's structure,
+   or rewritten by the [output mapping](#output-mapping) — so consumers
+   never see a partial file.
 6. **Failure handling** — Failed encodes get a `.failed` sidecar next to the
    *final* output path with attempt count and last error, exponential backoff
    (`2^attempt` minutes), and are parked after `MAX_ATTEMPTS` (default 5). A
@@ -54,6 +56,61 @@ activation, recorded by a marker at `<output>/.startup-skip.done`
 (deleting the marker re-arms the census deliberately), so files that
 arrive while the watcher is down are processed normally at the next
 restart.
+
+## Output mapping
+
+By default the output tree mirrors the input tree: `/input/movies/Night.mkv`
+publishes to `/output/movies/Night.m4v`. An optional ordered rule list
+rewrites where files land (issue #40, ADR 0010). Rules live in
+`/config/config.json` under `OUTPUT_MAPPINGS` — **config.json-only, no env
+form** (a list doesn't fit an env var; this is that file's first structured
+key) — and rewrite the **input-relative path**: first match wins, and a path
+no rule matches mirrors unchanged.
+
+```json
+{
+  "OUTPUT_MAPPINGS": [
+    {"match": "^movies/", "replace": "Film Library/"},
+    {"match": "^tv/", "replace": "TV Shows/"}
+  ]
+}
+```
+
+With those rules: `/input/movies/Night.mkv` → `/output/Film Library/Night.m4v`,
+`/input/tv/Show/S01E01.mkv` → `/output/TV Shows/Show/S01E01.mkv`, and
+`/input/misc/Clip.mkv` mirrors to `/output/misc/Clip.m4v`. Rules use Go
+regexp semantics (`$1` captures expand), apply **before** the `.m4v`
+extension swap — so directory-rewriting rules are the common case and no
+rule can fight the extension contract — and are written against the
+input-relative path, not the mount points, so the same file works wherever
+the trees are mounted.
+
+Guardrails:
+
+- A rule that won't compile (or an empty `match`) **refuses startup**,
+  naming the rule and pattern — the preset-gate precedent (ADR 0008):
+  churning the queue against a config that cannot be honored is worse
+  than refusing to start.
+- A winning rule whose result would leave the output tree — empty,
+  absolute, or climbing with `..` — is refused **per file**: the log
+  names the file and the result, nothing is encoded, and the API commands
+  answer 409. Static validation cannot foresee these (a `$1` capture can
+  build any path), so the guard runs where the file is classified.
+- The journal, the `.failed` sidecars, and the census marks all key on
+  the **mapped** path — they follow the rules with no separate
+  configuration.
+
+Two sharp edges to know before writing rules:
+
+- **Two sources must never map onto one output path.** The journal keys
+  on the output path, so each rediscovery of the "loser" mismatches its
+  fingerprint and re-encodes — the pair re-encodes each other forever.
+- **Adopting rules on an existing library moves where outputs are
+  expected.** Outputs left at the old mirrored paths are invisible to
+  the skip oracle, so their sources re-encode under the new structure.
+  Pre-move the outputs to their mapped locations instead and the
+  inferred-completion bootstrap adopts each one (skipped once, upgraded
+  to a witnessed completion on its next encode).
 
 ## Durable state and restarts
 
@@ -200,7 +257,9 @@ handbrake-batch/
 
 All settings are environment variables (`.env.example` documents them). The
 watcher also reads an optional flat JSON file at `/config/config.json` whose
-keys mirror the env var names; env vars take precedence.
+keys mirror the env var names; env vars take precedence. One key outgrew that
+mirror: `OUTPUT_MAPPINGS` is a **list** and lives only in config.json — see
+*Output mapping*.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -446,6 +505,14 @@ change):
 
 ```bash
 scripts/smoke-startup-skip.sh
+```
+
+Process-level smoke test for the output mapping (fake binaries, fresh
+phases: mapped encodes, a mirrored unmatched path, the skip oracle across
+a restart, a broken rule refusing startup):
+
+```bash
+scripts/smoke-output-mapping.sh
 ```
 
 No `Makefile` in v1 — `docker compose` is the primary interface.
