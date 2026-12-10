@@ -11,25 +11,20 @@ services:
     restart: unless-stopped
     user: "${PUID}:${PGID}"
     environment:
+      # Orchestrator-level settings only (ADR 0013): what compose must
+      # know before the watcher starts — the mount topology, the config
+      # locator, and the process identity (applied by the user: line
+      # below; the watcher itself never reads PUID/PGID). Every
+      # behavioral knob lives in /config/config.json — see the README's
+      # Configuration section. Env forms of the moved knobs still work
+      # this release but log a deprecation warning at startup; v2.0
+      # removes them.
       - INPUT_DIR=/input
       - OUTPUT_DIR=/output
       - CONFIG_DIR=/config
-      - PRESET_FILE=/config/preset.json
-      - PRESET_NAME=${PRESET_NAME:-handbrake-batch default}
-      - HAND_BRAKE=/usr/local/bin/HandBrakeCLI
-      - FFPROBE=/usr/bin/ffprobe
-      - DRY_RUN=0
-      - SKIP_EXISTING_ON_START=${SKIP_EXISTING_ON_START:-0}
-      # Work root (ADR 0011): staging + state home. Defaults to /output
-      # (the pre-option layout); set WORK_DIR and mount it to keep the
-      # output tree clean.
+      # Work root (ADR 0011): staging + state home; the healthcheck
+      # interpolates it below.
       - WORK_DIR=${WORK_DIR:-/output}
-      - MAX_JOBS=1
-      - STABILITY_SECONDS=60
-      - MAX_ATTEMPTS=5
-      - SHUTDOWN_GRACE=300
-      - POLL_INTERVAL=5s
-      - DEBUG_LOGGING=1
       - PUID=13013
       - PGID=13000
     volumes:
