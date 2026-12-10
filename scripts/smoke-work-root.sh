@@ -72,7 +72,6 @@ chmod +x "$TMP/handbrake.sh"
 # a watcher knob.
 export HBLOG="$TMP/hb.log"; : > "$HBLOG"
 export API_PORT="$API"
-export CONFIG_DIR="$CFG"
 
 # The startup gate (ADR 0008) requires a loadable preset.
 cp "$REPO/default-preset.json" "$CFG/preset.json"
@@ -92,9 +91,9 @@ EOF
 
 run_watcher() {  # run_watcher <logfile> [work-dir]
   if [ "$#" -gt 1 ]; then
-    "$TMP/watcher" -input-dir "$IN" -output-dir "$OUT" -work-dir "$2" >> "$1" 2>&1 &
+    "$TMP/watcher" -config-dir "$CFG" -input-dir "$IN" -output-dir "$OUT" -work-dir "$2" >> "$1" 2>&1 &
   else
-    "$TMP/watcher" -input-dir "$IN" -output-dir "$OUT" >> "$1" 2>&1 &
+    "$TMP/watcher" -config-dir "$CFG" -input-dir "$IN" -output-dir "$OUT" >> "$1" 2>&1 &
   fi
   WPID=$!
 }
