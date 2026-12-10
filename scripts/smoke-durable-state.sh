@@ -43,18 +43,29 @@ exit 0
 EOF
 chmod +x "$TMP/handbrake.sh"
 
+# Orchestrator-level env (ADR 0013): the config locator stays env —
+# every behavioral knob moves into config.json below, because the
+# smokes model the canonical deployment. HBLOG is fake-binary
+# plumbing, not a watcher knob.
 export HBLOG="$TMP/hb.log"; : > "$HBLOG"
-export HAND_BRAKE="$TMP/handbrake.sh"
-export FFPROBE="$TMP/ffprobe.sh"
-export STABILITY_SECONDS=1
-export POLL_INTERVAL=300ms
-export MAX_ATTEMPTS=2
+export CONFIG_DIR="$CFG"
 
 # The startup gate (ADR 0008) refuses to start without a preset
 # HandBrakeCLI can load; running the real one also exercises the real
 # audio-slot translation on every fake-binary invocation.
-export PRESET_FILE="$CFG/preset.json"
 cp "$REPO/default-preset.json" "$CFG/preset.json"
+
+# The watcher's knobs, config.json-shaped (ADR 0013).
+cat > "$CFG/config.json" <<EOF
+{
+  "PRESET_FILE": "$CFG/preset.json",
+  "HAND_BRAKE": "$TMP/handbrake.sh",
+  "FFPROBE": "$TMP/ffprobe.sh",
+  "STABILITY_SECONDS": 1,
+  "POLL_INTERVAL": "300ms",
+  "MAX_ATTEMPTS": 2
+}
+EOF
 
 run_watcher() {  # run_watcher <logfile>
   "$TMP/watcher" -input-dir "$IN" -output-dir "$OUT" > "$1" 2>&1 &
@@ -78,6 +89,10 @@ echo "== run 1: encode =="
 printf 'media-bytes-v1' > "$IN/movie.mkv"
 run_watcher "$TMP/run1.log"
 wait_for '[ -e "$OUT/movie.m4v" ] && echo yes || echo no' "published output"
+# ADR 0013's pin: the smoke models the canonical config.json
+# deployment — zero deprecation warnings in the log.
+[ -z "$(grep "deprecation:" "$TMP/run1.log" || true)" ] \
+  || { echo "FAIL: the smoke set a deprecated env knob:"; grep "deprecation:" "$TMP/run1.log"; exit 1; }
 COUNT1=$(invocations)
 kill -TERM $WPID; wait $WPID 2>/dev/null || true
 echo "run1: invocations=$COUNT1 (want 1)"
