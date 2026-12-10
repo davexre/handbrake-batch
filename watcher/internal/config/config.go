@@ -29,9 +29,13 @@ type Config struct {
 	MaxAttempts   int
 	ShutdownGrace time.Duration
 	PollInterval  time.Duration
-	DebounceMs    int
-	PUID          int
-	PGID          int
+	// DebugLogging enables the poller's verbose logging (ADR 0013):
+	// a config.json key like every other behavioral knob. Until now
+	// the poller read the DEBUG_LOGGING env var directly — outside
+	// every documented surface — and the repo compose turned it on by
+	// accident of history; the default is off, as it always truly
+	// was.
+	DebugLogging bool
 	// HistoryMaxEntries bounds the append-only completion journal
 	// (<output>/.history.jsonl); the oldest entries are pruned first.
 	HistoryMaxEntries int
@@ -61,6 +65,34 @@ type Config struct {
 	// startup that first sees a different value migrates the legacy
 	// state files into it.
 	WorkDir string
+	// DeprecatedEnv lists the config.json keys whose env forms are
+	// set in this deployment (ADR 0013). The env forms still work
+	// in v1.3.0 — each entry is logged at startup naming its
+	// config.json home — and are removed in v2.0.0, where the
+	// same list is what stops being read.
+	DeprecatedEnv []string
+}
+
+// DeprecatedEnvKeys are the knobs config.json owns (ADR 0013): env
+// forms still honored in v1.3.0, deprecated with a startup warning,
+// removed in v2.0.0. The orchestrator-level keys (INPUT_DIR,
+// OUTPUT_DIR, WORK_DIR, CONFIG_DIR, API_PORT) are deliberately
+// absent: env is their permanent home — compose interpolates them
+// for mounts, ports, and the healthcheck before the watcher exists.
+var DeprecatedEnvKeys = []string{
+	"PRESET_FILE",
+	"PRESET_NAME",
+	"HAND_BRAKE",
+	"FFPROBE",
+	"DRY_RUN",
+	"MAX_JOBS",
+	"STABILITY_SECONDS",
+	"MAX_ATTEMPTS",
+	"SHUTDOWN_GRACE",
+	"POLL_INTERVAL",
+	"HISTORY_MAX_ENTRIES",
+	"SKIP_EXISTING_ON_START",
+	"DEBUG_LOGGING",
 }
 
 // OutputMappingSpec is one OUTPUT_MAPPINGS rule exactly as written in
@@ -88,9 +120,6 @@ var defaults = map[string]string{
 	"MAX_ATTEMPTS":        "5",
 	"SHUTDOWN_GRACE":      "300",
 	"POLL_INTERVAL":       "5s",
-	"DEBOUNCE_MS":         "500",
-	"PUID":                "1000",
-	"PGID":                "1000",
 	"HISTORY_MAX_ENTRIES": "10000",
 	"API_PORT":            "8080",
 }
@@ -155,13 +184,21 @@ func Load() (*Config, error) {
 		MaxAttempts:         envInt("MAX_ATTEMPTS", 5),
 		ShutdownGrace:       envDuration("SHUTDOWN_GRACE", 300*time.Second),
 		PollInterval:        envDuration("POLL_INTERVAL", 5*time.Second),
-		DebounceMs:          envInt("DEBOUNCE_MS", 500),
-		PUID:                envInt("PUID", 1000),
-		PGID:                envInt("PGID", 1000),
 		HistoryMaxEntries:   envInt("HISTORY_MAX_ENTRIES", journal.DefaultMaxEntries),
 		APIPort:             envInt("API_PORT", 8080),
 		SkipExistingOnStart: envBool("SKIP_EXISTING_ON_START"),
+		DebugLogging:        envBool("DEBUG_LOGGING"),
 		WorkDir:             envOrDefault("WORK_DIR"),
+	}
+
+	// ADR 0013's deprecation surface: every moved knob set in the
+	// environment is honored (env stays authoritative this release)
+	// but flagged, so the operator's migration to config.json is a
+	// logged fact rather than a surprise at v2.0.
+	for _, key := range DeprecatedEnvKeys {
+		if os.Getenv(key) != "" {
+			cfg.DeprecatedEnv = append(cfg.DeprecatedEnv, key)
+		}
 	}
 
 	// Apply config.json overrides only for env vars that are not explicitly
@@ -281,28 +318,9 @@ func jsonKeys() []flatOverride {
 			c.PollInterval = d
 			return nil
 		}},
-		{"DEBOUNCE_MS", func(c *Config, v string) error {
-			n, err := strconv.Atoi(v)
-			if err != nil {
-				return err
-			}
-			c.DebounceMs = n
-			return nil
-		}},
-		{"PUID", func(c *Config, v string) error {
-			n, err := strconv.Atoi(v)
-			if err != nil {
-				return err
-			}
-			c.PUID = n
-			return nil
-		}},
-		{"PGID", func(c *Config, v string) error {
-			n, err := strconv.Atoi(v)
-			if err != nil {
-				return err
-			}
-			c.PGID = n
+		{"DEBUG_LOGGING", func(c *Config, v string) error {
+			c.DebugLogging = strings.ToLower(strings.TrimSpace(v)) == "1" ||
+				strings.ToLower(strings.TrimSpace(v)) == "true"
 			return nil
 		}},
 		{"HISTORY_MAX_ENTRIES", func(c *Config, v string) error {

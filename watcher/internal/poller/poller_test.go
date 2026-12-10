@@ -25,7 +25,7 @@ func TestFirstObservationAdoptsFileMtime(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	p := New(input, 60, nil, nil)
+	p := New(input, 60, false, nil, nil)
 	if err := p.ScanExisting(nil, nil); err != nil {
 		t.Fatalf("ScanExisting: %v", err)
 	}
@@ -60,7 +60,7 @@ func TestFirstObservationAdoptsFileMtime(t *testing.T) {
 }
 
 func TestAwaitingListsOnlyEntriesInsideTheirWindow(t *testing.T) {
-	p := New(t.TempDir(), 1, nil, nil)
+	p := New(t.TempDir(), 1, false, nil, nil)
 	now := time.Now()
 	stale := "/in/stale.mkv"
 	fresh := "/in/fresh.mkv"
@@ -85,7 +85,7 @@ func TestAwaitingListsOnlyEntriesInsideTheirWindow(t *testing.T) {
 }
 
 func TestZeroOrFutureMtimeFallsBackToNow(t *testing.T) {
-	p := New(t.TempDir(), 60, nil, nil)
+	p := New(t.TempDir(), 60, false, nil, nil)
 	for _, path := range []string{"/in/zero.mkv", "/in/future.mkv"} {
 		before := time.Now()
 		mtime := time.Time{}
@@ -105,7 +105,7 @@ func TestZeroOrFutureMtimeFallsBackToNow(t *testing.T) {
 func TestLiveChangeRestartsClockAtNow(t *testing.T) {
 	// A change observed live restarts the clock at the observation —
 	// the existing behavior the mtime adoption must not disturb.
-	p := New(t.TempDir(), 60, nil, nil)
+	p := New(t.TempDir(), 60, false, nil, nil)
 	source := "/in/growing.mkv"
 	old := time.Now().Add(-time.Hour)
 	p.track(source, 1, old)
@@ -136,7 +136,7 @@ func TestScanExistingStartupHookSeesMediaFiles(t *testing.T) {
 		}
 	}
 
-	p := New(input, 60, nil, nil)
+	p := New(input, 60, false, nil, nil)
 	var seen []string
 	if err := p.ScanExisting(nil, func(path string) { seen = append(seen, path) }); err != nil {
 		t.Fatalf("ScanExisting: %v", err)
@@ -161,7 +161,7 @@ func TestRunFiresStartupDoneAfterInitialScan(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	p := New(input, 60, nil, nil)
+	p := New(input, 60, false, nil, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{}, 1)
 	go func() {

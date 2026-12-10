@@ -40,7 +40,7 @@ func newServer(t *testing.T) (*httptest.Server, *queue.Queue, *inflight.Tracker,
 	// (seeded via ScanExisting where a test needs it).
 	paths := discovery.NewPaths(input, output, processing)
 	planner := discovery.New(paths, 3, jrnl, q)
-	pllr := poller.New(input, 3, nil, nil)
+	pllr := poller.New(input, 3, false, nil, nil)
 
 	s := New(Deps{
 		Queue:        q,
@@ -789,7 +789,7 @@ func newMappedServer(t *testing.T, specs ...config.OutputMappingSpec) (*httptest
 		Journal:      jrnl,
 		Inflight:     inflight.New(),
 		Planner:      planner,
-		Poller:       poller.New(input, 3, nil, nil),
+		Poller:       poller.New(input, 3, false, nil, nil),
 		StabilitySec: 3,
 		Paths:        paths,
 	})
@@ -914,7 +914,7 @@ func TestHoldAndRearmThroughWorkRoot(t *testing.T) {
 		Journal:      jrnl,
 		Inflight:     inflight.New(),
 		Planner:      discovery.New(paths, 3, jrnl, q),
-		Poller:       poller.New(input, 3, nil, nil),
+		Poller:       poller.New(input, 3, false, nil, nil),
 		StabilitySec: 3,
 		Paths:        paths,
 	})

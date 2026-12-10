@@ -49,7 +49,7 @@ var (
 // changes: the startup log line shows it, so `docker compose logs` always
 // reveals which code the container is actually running (the image is only
 // refreshed on an explicit `docker compose build` / `up --build`).
-const buildVersion = "2026-12-09-work-root"
+const buildVersion = "2026-12-09-config-surface"
 
 func main() {
 	flag.Parse()
@@ -102,6 +102,15 @@ func main() {
 
 	log.Printf("starting handbrake-batch watcher: build=%s input=%s output=%s preset=%s max_jobs=%d stability_sec=%d max_attempts=%d api_port=%d",
 		buildVersion, cfg.InputDir, cfg.OutputDir, presetFile, cfg.MaxJobs, cfg.StabilitySec, cfg.MaxAttempts, cfg.APIPort)
+
+	// ADR 0013's deprecation surface: every moved knob still set in
+	// the environment works this release — env stays authoritative —
+	// but each is named here so the migration to config.json is a
+	// logged fact rather than a surprise at v2.0, where these keys
+	// stop being read entirely (and log as ignored).
+	for _, key := range cfg.DeprecatedEnv {
+		log.Printf("deprecation: %s is set in the environment; it still works in this release but its home is /config/config.json (env support is removed in v2.0)", key)
+	}
 
 	// hbbatch set umask 002 so created files stayed group-writable, matching
 	// the 0o775 directory permissions used throughout. The watcher inherits
@@ -218,8 +227,10 @@ func main() {
 	// owns the durable-state decision (skip, restore, re-arm, or enqueue
 	// into the shared queue for the worker pool). Its stability clock is
 	// also the dashboard's awaiting-stability surface (issue #18): the
-	// poller owns the window, so it owns the countdown.
-	p := poller.New(cfg.InputDir, cfg.StabilitySec, onChange, touchHeartbeat)
+	// poller owns the window, so it owns the countdown. Debug logging
+	// comes from config (ADR 0013): the poller no longer reads the
+	// environment itself.
+	p := poller.New(cfg.InputDir, cfg.StabilitySec, cfg.DebugLogging, onChange, touchHeartbeat)
 
 	// The dashboard and HTTP API (ADR 0003): stdlib net/http composing
 	// the owning packages — queue, journal, tracker, planner, poller.
