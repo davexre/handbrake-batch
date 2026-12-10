@@ -18,7 +18,7 @@ before planning anything — it is the status source of truth.
 | 9 | Startup skip — ignore the tree present at the option's first activation, durably (issue #38) | [ADR 0009](adr/0009-startup-skip.md) | #39 | Merged 2026-12-05; the real soak caught the nested-sidecar blind spot before merge — state.Save owns sidecar parent directories now |
 | 10 | Output mapping — ordered regex rules rewrite input-relative paths into a differently-structured output tree (issue #40) | [ADR 0010](adr/0010-output-mapping.md) | #45 | Merged 2026-12-09; the soak confirmed the mapped deployment on real files — outputs in the rewritten tree, unmatched paths mirroring, restart skips holding at the mapped finals |
 | 11 | Work root — `.processing`, sidecars, journal, heartbeat, and census marker relocate under one optional `WORK_DIR`, migrated at first activation (issue #41) | [ADR 0011](adr/0011-state-relocation-work-root.md) | #46 | Merged 2026-12-09; the real soak caught the drained legacy staging skeleton before merge — adoption removes the drained tree bottom-up now, and the fix self-heals an existing leftover at the next restart |
-| 12 | Versioning standard — breaking defined as behavior-changed-without-action; removed surfaces owe one warning release (issue #44) | [ADR 0012](adr/0012-versioning-standard.md) | — | In flight |
+| 12 | Versioning standard — breaking defined as behavior-changed-without-action; removed surfaces owe one warning release (issue #44) | [ADR 0012](adr/0012-versioning-standard.md) | #48 | In flight |
 
 Unsequenced future-work ideas live in GitHub Issues, labeled
 [`parking-lot`](https://github.com/davexre/handbrake-batch/issues?q=is%3Aissue+is%3Aopen+label%3Aparking-lot)
