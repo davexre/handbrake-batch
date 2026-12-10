@@ -3,7 +3,8 @@
 # annotated semver tag plus a generated changelog section:
 #
 #   1. refuse anything but a clean tree on main
-#   2. run the full gate: go vet + go test -race + both smokes
+#   2. run the full gate: go vet + go test -race + every smoke
+#      (scripts/smoke-*.sh — the list is the glob, not a name list)
 #   3. generate the CHANGELOG.md section (scripts/changelog-section.sh)
 #      from the commits since the previous tag, and commit it
 #   4. cut the annotated tag, recording the buildVersion it ships
@@ -75,13 +76,20 @@ fi
 echo "== gate: toolchain (go $TOOLGO >= $MODGO) =="
 
 # --- Gate 2: the full automated suite. The operator's soak is the
-# workstream gate; this is the release gate. ---
+# workstream gate; this is the release gate. Every process-level
+# smoke in the repo runs — the list is the glob, deliberately not a
+# hardcoded name list: the v1.1.0 cut ran only the two original
+# smokes because the gate had never been taught the startup-skip
+# smoke that landed a section earlier, and two more smokes have
+# landed since. A new smoke joins the release gate the moment its
+# file lands, by existing. ---
 echo "== gate: unit suite =="
 (cd watcher && go vet ./... && go test -race ./...) || die "unit suite failed"
-echo "== gate: durable-state smoke =="
-scripts/smoke-durable-state.sh || die "durable-state smoke failed"
-echo "== gate: web-ui smoke =="
-scripts/smoke-web-ui.sh || die "web-ui smoke failed"
+for smoke in scripts/smoke-*.sh; do
+  [ -e "$smoke" ] || continue # no smokes matched: nothing to gate
+  echo "== gate: $smoke =="
+  "$smoke" || die "$smoke failed"
+done
 
 # --- Changelog: generated from the commits since the previous tag,
 # committed before the tag so the tag points at the changelog. The

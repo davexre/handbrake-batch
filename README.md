@@ -591,8 +591,9 @@ provisioned before pushing the tag (or asks you to confirm, when the
 token in use cannot check) — the tag push is the publish workflow's
 trigger, and it refuses to fire a pipeline that cannot run.
 
-The gate: a clean tree on `main`, `go vet` + `go test -race`, and both
-process-level smokes — your soak is the workstream gate; the suite is
+The gate: a clean tree on `main`, `go vet` + `go test -race`, and every
+process-level smoke (`scripts/smoke-*.sh` — the list is the glob, so a new
+smoke joins the gate the moment it lands) — your soak is the workstream gate; the suite is
 the release gate. The changelog section is generated from the commit
 subjects and bodies since the previous tag (`CHANGELOG.md`, committed
 riding the tag): the repo writes commit bodies as rationale, so the
