@@ -143,20 +143,17 @@ COPY default-preset.json /app/default-preset.json
 # Verify HandBrakeCLI runs.
 RUN HandBrakeCLI --version
 
-# Container defaults (overridable via env or /config/config.json).
+# Orchestrator env only (ADR 0013): the mount topology and the
+# config locator. Every behavioral knob's default lives in the
+# watcher binary (and config.example.json shows the config.json
+# surface) — declaring them here again would put a deprecated env
+# form into every image deployment, and the v1.3.0 first soak showed
+# exactly that: ten deprecation warnings noise-bombing every startup
+# regardless of the operator's compose. The contract test
+# TestDockerfileDeclaresNoDeprecatedEnv pins this line set.
 ENV INPUT_DIR=/input \
     OUTPUT_DIR=/output \
-    CONFIG_DIR=/config \
-    PRESET_FILE=/config/preset.json \
-    PRESET_NAME="handbrake-batch default" \
-    HAND_BRAKE=/usr/local/bin/HandBrakeCLI \
-    FFPROBE=/usr/bin/ffprobe \
-    DRY_RUN=0 \
-    MAX_JOBS=1 \
-    STABILITY_SECONDS=60 \
-    MAX_ATTEMPTS=5 \
-    SHUTDOWN_GRACE=300 \
-    POLL_INTERVAL=5s
+    CONFIG_DIR=/config
 
 VOLUME ["/input", "/output", "/config"]
 WORKDIR /app

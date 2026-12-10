@@ -772,3 +772,69 @@ func TestAdoptWorkRootRemovesDrainedStagingSkeleton(t *testing.T) {
 		t.Errorf("the drained legacy staging tree survived as an empty skeleton: %v", err)
 	}
 }
+
+// TestDockerfileDeclaresNoDeprecatedEnv pins the image's ENV layer to
+// the orchestrator trio (ADR 0013): declaring a deprecated knob here
+// would put its env form into every image deployment, and the v1.3.0
+// first soak showed exactly that — ten deprecation warnings
+// noise-bombing every startup regardless of the operator's compose,
+// because the image itself set them. The Dockerfile and
+// config.DeprecatedEnvKeys cannot silently drift apart again.
+func TestDockerfileDeclaresNoDeprecatedEnv(t *testing.T) {
+	dockerfile, err := os.ReadFile(filepath.Join("..", "..", "..", "Dockerfile"))
+	if err != nil {
+		t.Fatalf("reading Dockerfile: %v", err)
+	}
+
+	// Collect the ENV block's declared keys (ENV supports
+	// backslash continuations).
+	var declared []string
+	inENV := false
+	for _, line := range strings.Split(string(dockerfile), "\n") {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(trimmed, "ENV "):
+			inENV = true
+			declared = append(declared, envKeys(trimmed[4:])...)
+		case inENV:
+			declared = append(declared, envKeys(trimmed)...)
+		}
+		if inENV && !strings.HasSuffix(trimmed, "\\") {
+			inENV = false
+		}
+	}
+	if len(declared) == 0 {
+		t.Fatal("no ENV block found in the Dockerfile — the test's parser or the Dockerfile changed shape")
+	}
+
+	for _, key := range config.DeprecatedEnvKeys {
+		for _, d := range declared {
+			if d == key {
+				t.Errorf("the Dockerfile ENV-declares %s, a deprecated knob (ADR 0013) — the image would trip its own deprecation warning in every deployment", key)
+			}
+		}
+	}
+	// The orchestrator trio must stay: they are env's permanent home.
+	for _, key := range []string{"INPUT_DIR", "OUTPUT_DIR", "CONFIG_DIR"} {
+		found := false
+		for _, d := range declared {
+			if d == key {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("the Dockerfile lost the orchestrator key %s from its ENV block", key)
+		}
+	}
+}
+
+// envKeys extracts the NAME= keys from one ENV continuation line.
+func envKeys(line string) []string {
+	var keys []string
+	for _, field := range strings.Fields(line) {
+		if i := strings.Index(field, "="); i > 0 {
+			keys = append(keys, field[:i])
+		}
+	}
+	return keys
+}
