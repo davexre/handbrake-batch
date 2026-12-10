@@ -6,6 +6,73 @@ previous tag. Sections are generated — never hand-edited; if a
 section is wrong, the fix belongs in the generator or the commits,
 not in this file.
 
+## v1.3.1 — 2026-12-10
+
+Build: `2026-12-10-image-env`
+
+### Internal
+
+- **compose: the healthcheck reads the runtime env, not compose-time interpolation**
+  The v1.3.0 soak's third catch: with WORK_DIR set only in the
+  service's environment:, the healthcheck's
+  "${WORK_DIR:-/output}/.heartbeat" silently resolved to /output —
+  because compose interpolates ${...} from the project-level (.env or
+  shell) variables at PARSE time, never from the environment: section.
+  Two different sources for the same value, and the healthcheck
+  watched a heartbeat the watcher never writes.
+
+  The fix removes the second source: CMD-SHELL with $$ (compose's
+  literal-dollar escape) hands the string to the shell INSIDE the
+  container, which expands $WORK_DIR at check time — the same runtime
+  environment the watcher reads, wherever it was set. The shell-level
+  :- default keeps an unset WORK_DIR checking the output root, so a
+  minimal compose behaves exactly as before.
+
+  Both compose surfaces carry it — the repo's docker-compose.yml and
+  the README's full example — with the trap named in the comment so
+  the interpolation form is not quietly reintroduced.
+
+  Behavior-neutral for the watcher (no code touched): this is
+  deployment guidance the soak proved operators need.
+
+- **poller: the fsnotify fallback logs the Add error, not a shadowed nil**
+  Every read-only-mount deployment logged "fsnotify watch failed,
+  falling back to polling: <nil>" — the fallback took the outer
+  err (nil, from NewWatcher's success) because the if-statement's
+  err shadowed the one that mattered: watcher.Add's. The v1.3.0 soak
+  made the blemish worse than cosmetic: the hidden error was almost
+  certainly ENOENT for a phantom input directory, and printing it
+  would have named the misconfiguration directly instead of a
+  meaningless <nil>.
+
+  The Add error gets its own name (addErr) and the fallback logs it.
+  No behavior change: the fallback itself always worked.
+
+- **image: the ENV layer declares only orchestrator env (ADR 0013)**
+  The v1.3.0 first soak caught it: ten deprecation warnings
+  noise-bombing every startup regardless of the operator's compose,
+  because the Dockerfile's own ENV block declared every moved knob —
+  PRESET_FILE, PRESET_NAME, HAND_BRAKE, FFPROBE, DRY_RUN, MAX_JOBS,
+  STABILITY_SECONDS, MAX_ATTEMPTS, SHUTDOWN_GRACE, POLL_INTERVAL. The
+  image was its own worst deprecation offender: an operator with a
+  clean compose still saw the watcher warn about env vars nobody set.
+
+  The ENV block shrinks to the orchestrator trio (INPUT_DIR,
+  OUTPUT_DIR, CONFIG_DIR) — the knob defaults already live in the
+  binary, and config.example.json shows the config.json surface, so
+  the image-level declarations were a third copy of the same
+  inventory (the exact drift class ADR 0013 exists to end).
+
+  Pinned by TestDockerfileDeclaresNoDeprecatedEnv: the Dockerfile's
+  ENV keys are checked against config.DeprecatedEnvKeys, so the two
+  inventories cannot silently drift apart again — demonstrated
+  failing against the pre-fix Dockerfile (it named PRESET_FILE,
+  PRESET_NAME, HAND_BRAKE, ...) before the fix was applied.
+
+  buildVersion bumps to 2026-12-10-image-env so the next image
+  identifies itself in the startup log.
+
+  Gate: go vet + go test -race (183 tests) + all five smokes green.
 ## v1.3.0 — 2026-12-10
 
 Build: `2026-12-09-config-surface`
