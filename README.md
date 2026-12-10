@@ -462,9 +462,16 @@ services:
       # (5s by default); find exits non-zero once it is older than 2 minutes,
       # so a stalled watcher goes unhealthy even though the file still exists.
       # The heartbeat lives under the work root (ADR 0011) — /output unless
-      # WORK_DIR says otherwise. Keep the -mmin window comfortably above
-      # POLL_INTERVAL.
-      test: ["CMD", "find", "${WORK_DIR:-/output}/.heartbeat", "-mmin", "-2"]
+      # WORK_DIR says otherwise. CMD-SHELL + $$ (compose's literal-dollar
+      # escape) makes the shell INSIDE the container expand $WORK_DIR at
+      # check time, reading the runtime environment — the same source the
+      # watcher reads. Do NOT write the interpolation form
+      # "${WORK_DIR:-/output}" here: compose resolves that from the
+      # project-level (.env/shell) variables at parse time, and a WORK_DIR
+      # set only in environment: silently falls back to /output — the
+      # v1.3.0 soak caught exactly that drift. Keep the -mmin window
+      # comfortably above POLL_INTERVAL.
+      test: ["CMD-SHELL", "find \"$${WORK_DIR:-/output}/.heartbeat\" -mmin -2"]
       interval: 30s
       timeout: 10s
       retries: 3
