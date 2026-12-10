@@ -19,7 +19,7 @@ before planning anything — it is the status source of truth.
 | 10 | Output mapping — ordered regex rules rewrite input-relative paths into a differently-structured output tree (issue #40) | [ADR 0010](adr/0010-output-mapping.md) | #45 | Merged 2026-12-09; the soak confirmed the mapped deployment on real files — outputs in the rewritten tree, unmatched paths mirroring, restart skips holding at the mapped finals |
 | 11 | Work root — `.processing`, sidecars, journal, heartbeat, and census marker relocate under one optional `WORK_DIR`, migrated at first activation (issue #41) | [ADR 0011](adr/0011-state-relocation-work-root.md) | #46 | Merged 2026-12-09; the real soak caught the drained legacy staging skeleton before merge — adoption removes the drained tree bottom-up now, and the fix self-heals an existing leftover at the next restart |
 | 12 | Versioning standard — breaking defined as behavior-changed-without-action; removed surfaces owe one warning release (issue #44) | [ADR 0012](adr/0012-versioning-standard.md) | #48 | In flight |
-| 13 | Config surface — config.json owns every behavioral knob; env keeps only what the orchestrator needs to wire the container; moved env forms deprecated until v2.0 (issue #43) | [ADR 0013](adr/0013-config-surface.md) | — | In flight |
+| 13 | Config surface — config.json owns every behavioral knob; env keeps only what the orchestrator needs to wire the container; moved env forms deprecated until v2.0 (issue #43) | [ADR 0013](adr/0013-config-surface.md) | #49 | In flight |
 
 Unsequenced future-work ideas live in GitHub Issues, labeled
 [`parking-lot`](https://github.com/davexre/handbrake-batch/issues?q=is%3Aissue+is%3Aopen+label%3Aparking-lot)
