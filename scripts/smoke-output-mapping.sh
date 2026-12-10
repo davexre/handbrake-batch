@@ -52,25 +52,31 @@ exit 0
 EOF
 chmod +x "$TMP/handbrake.sh"
 
+# Orchestrator-level env (ADR 0013): the port and the config locator
+# stay env. The behavioral knobs — including the fake binaries and
+# the mapping rules — all live in config.json below, because the
+# smokes model the canonical deployment. HBLOG is fake-binary
+# plumbing, not a watcher knob.
 export HBLOG="$TMP/hb.log"; : > "$HBLOG"
-export HAND_BRAKE="$TMP/handbrake.sh"
-export FFPROBE="$TMP/ffprobe.sh"
-export STABILITY_SECONDS=1
-export POLL_INTERVAL=300ms
-export MAX_ATTEMPTS=2
 export API_PORT="$API"
-# The startup gate (ADR 0008) requires a loadable preset; config.json
-# lives next to it in the same CONFIG_DIR.
 export CONFIG_DIR="$CFG"
-export PRESET_FILE="$CFG/preset.json"
+
+# The startup gate (ADR 0008) requires a loadable preset.
 cp "$REPO/default-preset.json" "$CFG/preset.json"
 
-# The operator's issue #40 example, one rule per line — with
-# replacements that differ from the input segments by more than case,
-# so the mirror-absence checks stay honest on case-insensitive
-# filesystems (macOS dev boxes; the case-only variant fakes a bypass).
-cat > "$CFG/config.json" <<'EOF'
+# The watcher's knobs + the operator's issue #40 example, one rule
+# per line — with replacements that differ from the input segments
+# by more than case, so the mirror-absence checks stay honest on
+# case-insensitive filesystems (macOS dev boxes; the case-only
+# variant fakes a bypass).
+cat > "$CFG/config.json" <<EOF
 {
+  "PRESET_FILE": "$CFG/preset.json",
+  "HAND_BRAKE": "$TMP/handbrake.sh",
+  "FFPROBE": "$TMP/ffprobe.sh",
+  "STABILITY_SECONDS": 1,
+  "POLL_INTERVAL": "300ms",
+  "MAX_ATTEMPTS": 2,
   "OUTPUT_MAPPINGS": [
     {"match": "^movies/", "replace": "Film Library/"},
     {"match": "^tv/", "replace": "TV Shows/"}
@@ -104,6 +110,10 @@ printf 'a-show' > "$IN/tv/Show/S01E01.mkv"
 printf 'a-clip' > "$IN/misc/Clip.mkv"
 run_watcher "$TMP/run1.log"
 wait_for 'curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:$API/api/queue" | grep -q 200 && echo yes || echo no' "API to serve /api/queue"
+# ADR 0013's pin: the smoke models the canonical config.json
+# deployment — zero deprecation warnings in the log.
+[ -z "$(grep "deprecation:" "$TMP/run1.log" || true)" ] \
+  || { echo "FAIL: the smoke set a deprecated env knob:"; grep "deprecation:" "$TMP/run1.log"; exit 1; }
 wait_for '[ "$(invocations)" -ge 3 ] && echo yes || echo no' "all three files to encode"
 grep -q "output mapping active" "$TMP/run1.log" \
   || { echo "FAIL: the startup log must announce the mapping"; exit 1; }
@@ -131,14 +141,23 @@ echo "phase2: restart skipped all three at the mapped finals, zero encodes"
 echo "== phase 3: a rule that won't compile refuses to start =="
 kill -TERM $WPID; wait $WPID 2>/dev/null || true
 cp "$REPO/default-preset.json" "$CFG2/preset.json"
-cat > "$CFG2/config.json" <<'EOF'
+# CFG2's config.json carries the same knob shape plus the broken
+# rule — the refusal must come from the mapping gate, not from some
+# other misconfiguration.
+cat > "$CFG2/config.json" <<EOF
 {
+  "PRESET_FILE": "$CFG2/preset.json",
+  "HAND_BRAKE": "$TMP/handbrake.sh",
+  "FFPROBE": "$TMP/ffprobe.sh",
+  "STABILITY_SECONDS": 1,
+  "POLL_INTERVAL": "300ms",
+  "MAX_ATTEMPTS": 2,
   "OUTPUT_MAPPINGS": [
     {"match": "^(tv", "replace": "TV Shows/"}
   ]
 }
 EOF
-CONFIG_DIR="$CFG2" PRESET_FILE="$CFG2/preset.json" \
+CONFIG_DIR="$CFG2" \
   "$TMP/watcher" -input-dir "$IN" -output-dir "$OUT" > "$TMP/run3.log" 2>&1 \
   && { echo "FAIL: broken rules must refuse to start"; exit 1; } || RC=$?
 [ "${RC:-0}" -ne 0 ] || { echo "FAIL: the watcher exited 0 on broken rules"; exit 1; }

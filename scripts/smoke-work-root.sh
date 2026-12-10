@@ -65,18 +65,30 @@ exit 0
 EOF
 chmod +x "$TMP/handbrake.sh"
 
+# Orchestrator-level env (ADR 0013): the port and the config locator
+# stay env. The behavioral knobs — including the fake binaries and
+# the census option — live in config.json below, because the smokes
+# model the canonical deployment. HBLOG is fake-binary plumbing, not
+# a watcher knob.
 export HBLOG="$TMP/hb.log"; : > "$HBLOG"
-export HAND_BRAKE="$TMP/handbrake.sh"
-export FFPROBE="$TMP/ffprobe.sh"
-export STABILITY_SECONDS=1
-export POLL_INTERVAL=300ms
-export MAX_ATTEMPTS=1
 export API_PORT="$API"
-export SKIP_EXISTING_ON_START=1
-# The startup gate (ADR 0008) requires a loadable preset.
 export CONFIG_DIR="$CFG"
-export PRESET_FILE="$CFG/preset.json"
+
+# The startup gate (ADR 0008) requires a loadable preset.
 cp "$REPO/default-preset.json" "$CFG/preset.json"
+
+# The watcher's knobs, config.json-shaped (ADR 0013).
+cat > "$CFG/config.json" <<EOF
+{
+  "PRESET_FILE": "$CFG/preset.json",
+  "HAND_BRAKE": "$TMP/handbrake.sh",
+  "FFPROBE": "$TMP/ffprobe.sh",
+  "STABILITY_SECONDS": 1,
+  "POLL_INTERVAL": "300ms",
+  "MAX_ATTEMPTS": 1,
+  "SKIP_EXISTING_ON_START": 1
+}
+EOF
 
 run_watcher() {  # run_watcher <logfile> [work-dir]
   if [ "$#" -gt 1 ]; then
@@ -105,6 +117,10 @@ echo "== phase 1: legacy deployment accrues state in the output tree =="
 printf 'old-library' > "$IN/old.mkv"
 run_watcher "$TMP/run1.log"
 wait_for 'curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:$API/api/queue" | grep -q 200 && echo yes || echo no' "API to serve /api/queue"
+# ADR 0013's pin: the smoke models the canonical config.json
+# deployment — zero deprecation warnings in the log.
+[ -z "$(grep "deprecation:" "$TMP/run1.log" || true)" ] \
+  || { echo "FAIL: the smoke set a deprecated env knob:"; grep "deprecation:" "$TMP/run1.log"; exit 1; }
 wait_for '[ -e "$OUT/.startup-skip.done" ] && echo yes || echo no' "census marker at the output root"
 wait_for '[ -e "$OUT/old.mkv" ] 2>/dev/null; [ -e "$OUT/old.m4v.failed" ] && echo yes || echo no' "startup-skip sidecar next to the output"
 # Post-census arrivals: one encodes, one fails and parks (MAX_ATTEMPTS=1).
