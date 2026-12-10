@@ -49,10 +49,17 @@ services:
       # by default). Healthy only while the heartbeat is fresh: find exits
       # non-zero once the file is older than 2 minutes, so a stalled watcher
       # loop goes unhealthy even though the process (and the file) still exist.
-      # The heartbeat lives under the work root (ADR 0011) — /output unless
-      # WORK_DIR says otherwise. Keep the -mmin window comfortably above
-      # POLL_INTERVAL.
-      test: ["CMD", "find", "${WORK_DIR:-/output}/.heartbeat", "-mmin", "-2"]
+      # The heartbeat lives under the work root (ADR 0011) — /output
+      # unless WORK_DIR says otherwise. CMD-SHELL + $$ (compose's
+      # literal-dollar escape) makes the SHELL INSIDE THE CONTAINER
+      # expand $WORK_DIR at check time, reading the runtime
+      # environment — the same source the watcher reads. The v1.3.0
+      # soak caught the interpolation form resolving from the
+      # project-level (.env/shell) variables instead: a WORK_DIR set
+      # only in environment: silently fell back to /output and the
+      # healthcheck watched the wrong heartbeat. Keep the -mmin
+      # window comfortably above POLL_INTERVAL.
+      test: ["CMD-SHELL", "find \"$${WORK_DIR:-/output}/.heartbeat\" -mmin -2"]
       interval: 30s
       timeout: 10s
       retries: 3
