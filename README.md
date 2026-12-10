@@ -303,32 +303,39 @@ handbrake-batch/
 
 ## Configuration
 
-Since v1.3.0 (ADR 0013) the surfaces split by **who needs to know**:
+Since v1.3.0 (ADR 0013), refined by v1.4.0 (ADR 0014), the surfaces split by
+**who needs to know**:
 
-- **Environment variables** carry only what the container orchestrator must
-  know before the watcher starts — the mount topology, the config locator,
-  the published port, the process identity. Compose interpolates them for
-  volumes, port mappings, and the healthcheck; env is their permanent home.
-- **`/config/config.json`** owns every behavioral knob — what the watcher
-  decides at runtime. The file is optional: every key has a baked-in
-  default, and a deployment that mounts no config.json gets them. The
-  repo ships **`config.example.json`** as a copy-safe starting point —
-  every value is the baked-in default, so an unedited copy changes
-  nothing until you edit it (`cp config.example.json /path/to/config/config.json`).
-  Env forms of these keys **still work in v1.3.0** but log a deprecation
-  warning at startup naming the key's config.json home; **v2.0 removes
-  them**, logging any still-set value as ignored (ADR 0012's rule: a
-  missed migration is visible, never silent). Durations are strings
-  (`"5s"`, `"300"`); numbers may be bare or quoted.
+- **Environment variables** are exactly what compose itself interpolates —
+  nothing else. `WORK_DIR` (the healthcheck reads it), `API_PORT` (the ports
+  mapping), and identity (`PUID`/`PGID`, applied by compose's `user:` line
+  before the watcher exists). The **config directory is not a knob**: it is
+  hardcoded to `/config` as the image's mount contract, with a
+  `-config-dir` flag as the escape for non-docker runs.
+- **`/config/config.json`** owns everything else, including the watched
+  paths: `INPUT_DIR` and `OUTPUT_DIR` are config.json keys now (ADR 0014) —
+  their defaults match the standard mount targets, so a standard deployment
+  sets nothing. The repo ships **`config.example.json`** as a copy-safe
+  starting point — every value is the baked-in default, so an unedited copy
+  changes nothing until you edit it (`cp config.example.json
+  /path/to/config/config.json`). Env forms of config.json's keys **still
+  work in v1.4.0** but log a deprecation warning at startup naming the key's
+  config.json home; **v2.0 removes them**, logging any still-set value as
+  ignored (ADR 0012's rule: a missed migration is visible, never silent).
+  Durations are strings (`"5s"`, `"300"`); numbers may be bare or quoted.
+  And a deployment pointing at a populated tree it does not want processed
+  should arm the census: `"SKIP_EXISTING_ON_START": 1` — the watcher never
+  guesses; without the option, every discovered file is work (the v1.3.0
+  soak's other lesson).
+- **The watcher refuses to start on a phantom `INPUT_DIR`** (ADR 0014): a
+  mount that doesn't exist is a broken deployment, named in `docker logs`,
+  not an invisible zombie.
 
 ### Orchestrator environment (compose)
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `INPUT_DIR` | `/input` | Watched source folder (read-only mount) |
-| `OUTPUT_DIR` | `/output` | Published `.m4v` destination folder |
-| `CONFIG_DIR` | `/config` | Preset + config mount; where config.json is found |
-| `WORK_DIR` | *(unset: `OUTPUT_DIR`)* | Work root for everything that is not an output — `.processing` staging, `.failed` sidecars, journal, heartbeat, census marker (ADR 0011). Unset means the pre-option layout, sidecars next to outputs; the first startup under a different root migrates the legacy state files, logging what moved. Compose interpolates it for the healthcheck, so set it here |
+| `WORK_DIR` | *(unset: `OUTPUT_DIR`)* | Work root for everything that is not an output — `.processing` staging, `.failed` sidecars, journal, heartbeat, census marker (ADR 0011). The healthcheck reads it from the container's runtime env (`CMD-SHELL` + `$$`), so it stays env. Unset means the pre-option layout, sidecars next to outputs; the first startup under a different root migrates the legacy state files, logging what moved |
 | `API_PORT` | `8080` | Dashboard + HTTP API listen port (no auth; LAN-only) |
 | `PUID` / `PGID` | — | Process identity, applied by compose's `user:` line **before the watcher exists**; the watcher itself never reads these |
 
@@ -336,6 +343,8 @@ Since v1.3.0 (ADR 0013) the surfaces split by **who needs to know**:
 
 | Key | Default | Meaning |
 |---|---|---|
+| `INPUT_DIR` | `/input` | Watched source folder — the standard mount target; override only for nonstandard mounts, and with the **container** path (ADR 0014). A nonexistent input refuses startup |
+| `OUTPUT_DIR` | `/output` | Published `.m4v` destination folder — same story as `INPUT_DIR` |
 | `PRESET_FILE` | `/config/preset.json` | HandBrake preset JSON path |
 | `PRESET_NAME` | `handbrake-batch default` | HandBrake preset name (from JSON) |
 | `HAND_BRAKE` | `/usr/local/bin/HandBrakeCLI` | HandBrakeCLI executable |
@@ -422,18 +431,13 @@ services:
     # job (ADR 0013); the watcher itself never reads PUID/PGID.
     user: "${PUID}:${PGID}"
     environment:
-      # Orchestrator-level settings only (ADR 0013): what compose must
-      # know before the watcher starts. Every behavioral knob lives in
-      # /config/config.json — the README's Configuration section lists
-      # them. Env forms of the moved knobs still work this release but
-      # log a deprecation warning at startup; v2.0 removes them.
-      - INPUT_DIR=/input
-      - OUTPUT_DIR=/output
-      - CONFIG_DIR=/config
-      # Work root (ADR 0011): everything that is not an output — staging,
-      # sidecars, journal, heartbeat, census marker. Defaults to /output;
-      # set it (and mount it) to keep the published tree clean. The
-      # healthcheck interpolates it below, so it stays env.
+      # ADR 0014: the mounts are the contract. The watcher's defaults
+      # (INPUT_DIR=/input, OUTPUT_DIR=/output, the config dir hardcoded
+      # to /config) match the volume targets below — declare nothing
+      # unless your mounts are nonstandard, and then do it in
+      # /config/config.json, not here. WORK_DIR is the one path that
+      # stays env — the healthcheck reads it from the container's
+      # runtime environment.
       - WORK_DIR=${WORK_DIR:-/output}
       # Identity: applied by the user: line below; the watcher never
       # reads these.
