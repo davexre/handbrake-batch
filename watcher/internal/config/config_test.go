@@ -1,6 +1,8 @@
 package config
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -312,4 +314,64 @@ func TestDebugLoggingConfigSurface(t *testing.T) {
 			t.Errorf("a config.json-only setting must not deprecate: %v", cfg.DeprecatedEnv)
 		}
 	})
+}
+
+// TestShippedExampleIsCopySafe pins config.example.json (ADR 0013's
+// reference file) on two properties: it is valid JSON — operators
+// copy it verbatim, so a parse error would break a deployment the
+// moment it followed our own docs — and every value is the baked-in
+// default, with no orchestrator key in sight, so an unedited copy
+// changes nothing until it is edited. The canonical object below is
+// deliberate duplication: if the example drifts, this test names
+// the diff — the same discipline that pins the builtin preset
+// against the Dockerfile.
+func TestShippedExampleIsCopySafe(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "config.example.json"))
+	if err != nil {
+		t.Fatalf("reading the shipped example: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("the shipped example must be valid JSON (operators copy it verbatim): %v", err)
+	}
+
+	const canonical = `{
+  "PRESET_FILE": "/config/preset.json",
+  "PRESET_NAME": "handbrake-batch default",
+  "HAND_BRAKE": "/usr/local/bin/HandBrakeCLI",
+  "FFPROBE": "/usr/bin/ffprobe",
+  "DRY_RUN": 0,
+  "MAX_JOBS": 1,
+  "STABILITY_SECONDS": 60,
+  "MAX_ATTEMPTS": 5,
+  "SHUTDOWN_GRACE": 300,
+  "POLL_INTERVAL": "5s",
+  "HISTORY_MAX_ENTRIES": 10000,
+  "SKIP_EXISTING_ON_START": 0,
+  "DEBUG_LOGGING": 0,
+  "OUTPUT_MAPPINGS": []
+}`
+	var want map[string]any
+	if err := json.Unmarshal([]byte(canonical), &want); err != nil {
+		t.Fatalf("the canonical object does not parse: %v", err)
+	}
+
+	if len(got) != len(want) {
+		t.Fatalf("config.example.json key set drifted: got %d keys, want %d — no orchestrator keys (INPUT_DIR, …) belong here", len(got), len(want))
+	}
+	for key, wantVal := range want {
+		gotVal, ok := got[key]
+		if !ok {
+			t.Errorf("config.example.json lost the documented key %q", key)
+			continue
+		}
+		if fmt.Sprint(gotVal) != fmt.Sprint(wantVal) {
+			t.Errorf("config.example.json %s = %v, want the baked-in default %v — an unedited copy must change nothing", key, gotVal, wantVal)
+		}
+	}
+	for key := range got {
+		if _, ok := want[key]; !ok {
+			t.Errorf("config.example.json carries %q, which is not a documented config.json key", key)
+		}
+	}
 }
