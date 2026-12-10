@@ -213,15 +213,12 @@ func TestWorkDirEnvAndJSONOverride(t *testing.T) {
 	})
 }
 
-// The deprecation surface (ADR 0013): every moved knob set in the
-// environment is flagged — honored this release, named at startup,
-// removed in v2.0. Orchestrator-level keys are deliberately not on
-// the list: env is their permanent home.
+// The deprecation surface (ADR 0013, extended by ADR 0014): every
+// moved knob set in the environment is flagged — honored this
+// release, named at startup, removed in v2.0. The path knobs have
+// their own test; WORK_DIR is deliberately not on any list: env is
+// its permanent home (compose interpolates it for the healthcheck).
 func TestDeprecatedEnvListsMovedKnobs(t *testing.T) {
-	t.Setenv("INPUT_DIR", t.TempDir())
-	t.Setenv("OUTPUT_DIR", t.TempDir())
-	t.Setenv("CONFIG_DIR", t.TempDir())
-
 	t.Run("nothing set, nothing deprecated", func(t *testing.T) {
 		cfg, err := Load()
 		if err != nil {
@@ -255,19 +252,19 @@ func TestDeprecatedEnvListsMovedKnobs(t *testing.T) {
 		}
 	})
 
-	t.Run("orchestrator keys are never deprecated", func(t *testing.T) {
+	t.Run("WORK_DIR is env's permanent home", func(t *testing.T) {
 		t.Setenv("WORK_DIR", t.TempDir())
 		cfg, err := Load()
 		if err != nil {
 			t.Fatalf("Load: %v", err)
 		}
 		if len(cfg.DeprecatedEnv) != 0 {
-			t.Errorf("WORK_DIR is env's permanent home: DeprecatedEnv = %v", cfg.DeprecatedEnv)
+			t.Errorf("WORK_DIR never deprecates: DeprecatedEnv = %v", cfg.DeprecatedEnv)
 		}
 	})
 
 	t.Run("the deprecated env form still wins, as documented", func(t *testing.T) {
-		// v1.3.0 honors the env form — the warning changes nothing.
+		// v1.3.x/v1.4.0 honors the env form — the warning changes nothing.
 		t.Setenv("MAX_ATTEMPTS", "10")
 		cfg, err := Load()
 		if err != nil {
@@ -310,8 +307,14 @@ func TestDebugLoggingConfigSurface(t *testing.T) {
 		if !cfg.DebugLogging {
 			t.Error("the config.json key did not enable debug logging")
 		}
-		if len(cfg.DeprecatedEnv) != 0 {
-			t.Errorf("a config.json-only setting must not deprecate: %v", cfg.DeprecatedEnv)
+		// The setting's config.json form is the canonical home —
+		// DEBUG_LOGGING itself must not deprecate. (The three dir
+		// keys this test sets as plumbing legitimately do; that is
+		// ADR 0014's own test's concern, not this one's.)
+		for _, got := range cfg.DeprecatedEnv {
+			if got == "DEBUG_LOGGING" {
+				t.Errorf("a config.json-only setting must not deprecate itself: %v", cfg.DeprecatedEnv)
+			}
 		}
 	})
 }
@@ -336,6 +339,8 @@ func TestShippedExampleIsCopySafe(t *testing.T) {
 	}
 
 	const canonical = `{
+  "INPUT_DIR": "/input",
+  "OUTPUT_DIR": "/output",
   "PRESET_FILE": "/config/preset.json",
   "PRESET_NAME": "handbrake-batch default",
   "HAND_BRAKE": "/usr/local/bin/HandBrakeCLI",
@@ -372,6 +377,32 @@ func TestShippedExampleIsCopySafe(t *testing.T) {
 	for key := range got {
 		if _, ok := want[key]; !ok {
 			t.Errorf("config.example.json carries %q, which is not a documented config.json key", key)
+		}
+	}
+}
+
+// ADR 0014: the path knobs join the deprecation list — INPUT_DIR,
+// OUTPUT_DIR (config.json keys now; compose never interpolates
+// them) and CONFIG_DIR (hardcoded to /config, -config-dir flag
+// escape). WORK_DIR stays env forever: compose interpolates it for
+// the healthcheck.
+func TestDeprecatedEnvListsPathKnobs(t *testing.T) {
+	t.Setenv("INPUT_DIR", t.TempDir())
+	t.Setenv("OUTPUT_DIR", t.TempDir())
+	t.Setenv("CONFIG_DIR", t.TempDir())
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	for _, want := range []string{"INPUT_DIR", "OUTPUT_DIR", "CONFIG_DIR"} {
+		found := false
+		for _, got := range cfg.DeprecatedEnv {
+			if got == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("DeprecatedEnv missing %s: %v", want, cfg.DeprecatedEnv)
 		}
 	}
 }

@@ -39,9 +39,10 @@ import (
 const builtinPresetFile = "/app/default-preset.json"
 
 var (
-	inputDir  = flag.String("input-dir", "", "watched source folder (overrides INPUT_DIR)")
-	outputDir = flag.String("output-dir", "", "published output folder (overrides OUTPUT_DIR)")
+	inputDir  = flag.String("input-dir", "", "watched source folder (overrides the config.json INPUT_DIR)")
+	outputDir = flag.String("output-dir", "", "published output folder (overrides the config.json OUTPUT_DIR)")
 	workDir   = flag.String("work-dir", "", "work root: state + staging home (overrides WORK_DIR; defaults to OUTPUT_DIR)")
+	configDir = flag.String("config-dir", "", "config directory (overrides the hardcoded /config; escape for non-docker runs)")
 	dryRun    = flag.Bool("dry-run", false, "show commands without encoding")
 )
 
@@ -49,12 +50,12 @@ var (
 // changes: the startup log line shows it, so `docker compose logs` always
 // reveals which code the container is actually running (the image is only
 // refreshed on an explicit `docker compose build` / `up --build`).
-const buildVersion = "2026-12-10-image-env"
+const buildVersion = "2026-12-10-path-surface"
 
 func main() {
 	flag.Parse()
 
-	cfg, err := config.Load()
+	cfg, err := config.LoadFrom(*configDir)
 	if err != nil {
 		log.Fatalf("failed to load config: %v", err)
 	}
@@ -87,6 +88,17 @@ func main() {
 	presetFile := resolvePresetFile(cfg.PresetFile, builtinPresetFile)
 	if err := encode.VerifyPreset(presetFile, cfg.PresetName); err != nil {
 		log.Fatalf("HandBrakeCLI cannot load the preset: %v — fix the preset file/name (config PRESET_FILE/PRESET_NAME) and restart", err)
+	}
+
+	// A phantom input directory is a broken deployment, not a
+	// degraded one (ADR 0014, the v1.3.0 soak's second lesson: the
+	// watcher ran a whole session "healthy" against a directory
+	// that did not exist). Refuse like the preset gate — the
+	// container restart-loops visibly with the reason in docker
+	// logs, instead of sitting inert while reporting a good start.
+	if err := validateInputDir(cfg.InputDir); err != nil {
+		log.Fatalf("input directory does not exist: %s — mount your media at the input path (or set INPUT_DIR in %s/config.json) and restart: %v",
+			cfg.InputDir, cfg.ConfigDir, err)
 	}
 
 	// The output mapping (ADR 0010): ordered regex rules from
@@ -510,6 +522,21 @@ func resolvePresetFile(configured, builtin string) string {
 		return builtin
 	}
 	return configured // neither exists: the startup gate refuses, naming the configured path
+}
+
+// validateInputDir reports whether the watcher's input directory
+// exists (ADR 0014). The refusal gate exists because the poller
+// otherwise starts "successfully" against a phantom path and sits
+// inert forever — the v1.3.0 soak's invisible zombie.
+func validateInputDir(inputDir string) error {
+	info, err := os.Stat(inputDir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s exists but is not a directory", inputDir)
+	}
+	return nil
 }
 
 // worker dequeues jobs and encodes them in a loop until stop is closed.

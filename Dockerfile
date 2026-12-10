@@ -143,17 +143,13 @@ COPY default-preset.json /app/default-preset.json
 # Verify HandBrakeCLI runs.
 RUN HandBrakeCLI --version
 
-# Orchestrator env only (ADR 0013): the mount topology and the
-# config locator. Every behavioral knob's default lives in the
-# watcher binary (and config.example.json shows the config.json
-# surface) — declaring them here again would put a deprecated env
-# form into every image deployment, and the v1.3.0 first soak showed
-# exactly that: ten deprecation warnings noise-bombing every startup
-# regardless of the operator's compose. The contract test
-# TestDockerfileDeclaresNoDeprecatedEnv pins this line set.
-ENV INPUT_DIR=/input \
-    OUTPUT_DIR=/output \
-    CONFIG_DIR=/config
+# No ENV declarations at all (ADR 0014): the watcher binary owns
+# every default (INPUT_DIR=/input, OUTPUT_DIR=/output, CONFIG_DIR
+# hardcoded to /config — the mount contract, with a -config-dir flag
+# escape for non-docker runs), and the image declaring a knob's env
+# form would put a deprecated value into every deployment — the
+# v1.3.0 soak caught the image tripping its own deprecation
+# warnings. TestDockerfileDeclaresNoEnv pins this.
 
 VOLUME ["/input", "/output", "/config"]
 WORKDIR /app

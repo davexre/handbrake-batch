@@ -16,8 +16,21 @@ import (
 // variables, with an optional flat JSON file at /config/config.json as an
 // override source. Environment variables are authoritative.
 type Config struct {
-	InputDir      string
-	OutputDir     string
+	// InputDir is the watched source folder (ADR 0014): a config.json
+	// key like the other watcher-owned paths, defaulting to the
+	// standard mount target /input. Its env form is deprecated —
+	// compose never interpolates it, so an operator writing host
+	// paths there (the v1.3.0 soak's outage) was overriding good
+	// defaults with phantoms.
+	InputDir string
+	// OutputDir is the published destination folder (ADR 0014): same
+	// story as InputDir — config.json key, default /output, env form
+	// deprecated.
+	OutputDir string
+	// ConfigDir is the bootstrap locator (ADR 0014): where
+	// config.json is found. Hardcoded to /config as the image's
+	// mount contract; the -config-dir flag is the non-docker escape,
+	// and the env form is deprecated-but-honored until v2.0.
 	ConfigDir     string
 	PresetFile    string
 	PresetName    string
@@ -73,13 +86,19 @@ type Config struct {
 	DeprecatedEnv []string
 }
 
-// DeprecatedEnvKeys are the knobs config.json owns (ADR 0013): env
-// forms still honored in v1.3.0, deprecated with a startup warning,
-// removed in v2.0.0. The orchestrator-level keys (INPUT_DIR,
-// OUTPUT_DIR, WORK_DIR, CONFIG_DIR, API_PORT) are deliberately
-// absent: env is their permanent home — compose interpolates them
-// for mounts, ports, and the healthcheck before the watcher exists.
+// DeprecatedEnvKeys are the knobs config.json owns (ADR 0013, refined
+// by ADR 0014): env forms still honored in v1.3.x/v1.4.0, deprecated
+// with a startup warning, removed in v2.0.0. ADR 0014 adds the path
+// knobs INPUT_DIR/OUTPUT_DIR (compose never interpolates them — the
+// mount targets are the contract, and the defaults match) and
+// CONFIG_DIR (the bootstrap locator, hardcoded to /config with a
+// -config-dir flag escape). What deliberately remains env forever:
+// WORK_DIR, API_PORT, PUID/PGID — the values compose itself
+// interpolates (healthcheck, ports, user line).
 var DeprecatedEnvKeys = []string{
+	"INPUT_DIR",
+	"OUTPUT_DIR",
+	"CONFIG_DIR",
 	"PRESET_FILE",
 	"PRESET_NAME",
 	"HAND_BRAKE",
@@ -165,11 +184,25 @@ func envDuration(key string, def time.Duration) time.Duration {
 	return def
 }
 
-// Load reads configuration from environment variables, then applies an
-// optional /config/config.json flat JSON file as overrides. Environment
+// Load reads configuration from environment variables, then applies
+// an optional /config/config.json flat JSON file as overrides. Environment
 // variables remain authoritative — JSON values that collide with set env
-// vars are ignored.
+// vars are ignored. The config directory resolves as ADR 0014 records
+// it: the CONFIG_DIR env form (deprecated, honored until v2.0), then
+// the hardcoded /config default.
 func Load() (*Config, error) {
+	return LoadFrom("")
+}
+
+// LoadFrom is Load with an explicit config directory — the
+// -config-dir flag (ADR 0014), the non-docker escape. The override
+// must reach the JSON lookup itself, which is why it is a Load
+// parameter and not a post-Load field assignment: the first cut of
+// the flag applied it after Load and the smokes caught the
+// watcher refusing on the default /config path it had already
+// stopped using. An empty override falls back to Load's own
+// resolution.
+func LoadFrom(configDirOverride string) (*Config, error) {
 	cfg := &Config{
 		InputDir:            envOrDefault("INPUT_DIR"),
 		OutputDir:           envOrDefault("OUTPUT_DIR"),
@@ -189,6 +222,12 @@ func Load() (*Config, error) {
 		SkipExistingOnStart: envBool("SKIP_EXISTING_ON_START"),
 		DebugLogging:        envBool("DEBUG_LOGGING"),
 		WorkDir:             envOrDefault("WORK_DIR"),
+	}
+	// The -config-dir flag (ADR 0014) beats the env form and the
+	// hardcoded /config — applied BEFORE the JSON lookup, because
+	// this directory is how config.json is found at all.
+	if configDirOverride != "" {
+		cfg.ConfigDir = configDirOverride
 	}
 
 	// ADR 0013's deprecation surface: every moved knob set in the
