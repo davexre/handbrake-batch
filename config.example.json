@@ -1,4 +1,6 @@
 {
+  "INPUT_DIR": "/input",
+  "OUTPUT_DIR": "/output",
   "PRESET_FILE": "/config/preset.json",
   "PRESET_NAME": "handbrake-batch default",
   "HAND_BRAKE": "/usr/local/bin/HandBrakeCLI",

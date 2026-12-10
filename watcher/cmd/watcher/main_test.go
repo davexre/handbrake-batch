@@ -773,68 +773,43 @@ func TestAdoptWorkRootRemovesDrainedStagingSkeleton(t *testing.T) {
 	}
 }
 
-// TestDockerfileDeclaresNoDeprecatedEnv pins the image's ENV layer to
-// the orchestrator trio (ADR 0013): declaring a deprecated knob here
-// would put its env form into every image deployment, and the v1.3.0
-// first soak showed exactly that — ten deprecation warnings
-// noise-bombing every startup regardless of the operator's compose,
-// because the image itself set them. The Dockerfile and
-// config.DeprecatedEnvKeys cannot silently drift apart again.
-func TestDockerfileDeclaresNoDeprecatedEnv(t *testing.T) {
+// TestDockerfileDeclaresNoEnv pins the image's env layer to
+// EMPTY (ADR 0014): the watcher binary owns every default —
+// INPUT_DIR, OUTPUT_DIR, the hardcoded /config — and the image
+// declaring any knob's env form would put a deprecated value into
+// every deployment. PR #52 caught the image tripping its own
+// deprecation warnings (ten per startup); ADR 0014 finishes the
+// class instead of trimming it: no ENV declarations, period.
+func TestDockerfileDeclaresNoEnv(t *testing.T) {
 	dockerfile, err := os.ReadFile(filepath.Join("..", "..", "..", "Dockerfile"))
 	if err != nil {
 		t.Fatalf("reading Dockerfile: %v", err)
 	}
 
-	// Collect the ENV block's declared keys (ENV supports
-	// backslash continuations).
-	var declared []string
-	inENV := false
 	for _, line := range strings.Split(string(dockerfile), "\n") {
 		trimmed := strings.TrimSpace(line)
-		switch {
-		case strings.HasPrefix(trimmed, "ENV "):
-			inENV = true
-			declared = append(declared, envKeys(trimmed[4:])...)
-		case inENV:
-			declared = append(declared, envKeys(trimmed)...)
-		}
-		if inENV && !strings.HasSuffix(trimmed, "\\") {
-			inENV = false
-		}
-	}
-	if len(declared) == 0 {
-		t.Fatal("no ENV block found in the Dockerfile — the test's parser or the Dockerfile changed shape")
-	}
-
-	for _, key := range config.DeprecatedEnvKeys {
-		for _, d := range declared {
-			if d == key {
-				t.Errorf("the Dockerfile ENV-declares %s, a deprecated knob (ADR 0013) — the image would trip its own deprecation warning in every deployment", key)
-			}
-		}
-	}
-	// The orchestrator trio must stay: they are env's permanent home.
-	for _, key := range []string{"INPUT_DIR", "OUTPUT_DIR", "CONFIG_DIR"} {
-		found := false
-		for _, d := range declared {
-			if d == key {
-				found = true
-			}
-		}
-		if !found {
-			t.Errorf("the Dockerfile lost the orchestrator key %s from its ENV block", key)
+		if strings.HasPrefix(trimmed, "ENV ") {
+			t.Errorf("the Dockerfile declares an ENV block (%q) — the watcher binary owns every default; an env form here is a deprecated value baked into every deployment", trimmed)
 		}
 	}
 }
 
-// envKeys extracts the NAME= keys from one ENV continuation line.
-func envKeys(line string) []string {
-	var keys []string
-	for _, field := range strings.Fields(line) {
-		if i := strings.Index(field, "="); i > 0 {
-			keys = append(keys, field[:i])
-		}
+// The refusal gate (ADR 0014): a phantom input directory is a
+// broken deployment. The v1.3.0 soak's watcher ran a whole session
+// "healthy" against a path that did not exist — the gate turns that
+// invisible zombie into a visible, named refusal.
+func TestValidateInputDir(t *testing.T) {
+	if err := validateInputDir(t.TempDir()); err != nil {
+		t.Errorf("an existing directory must pass: %v", err)
 	}
-	return keys
+	if err := validateInputDir(filepath.Join(t.TempDir(), "phantom")); err == nil {
+		t.Error("a nonexistent input must be refused")
+	}
+	file := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateInputDir(file); err == nil {
+		t.Error("an input path that is a file must be refused")
+	}
 }
