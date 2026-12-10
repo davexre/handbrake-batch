@@ -49,7 +49,7 @@ var (
 // changes: the startup log line shows it, so `docker compose logs` always
 // reveals which code the container is actually running (the image is only
 // refreshed on an explicit `docker compose build` / `up --build`).
-const buildVersion = "2026-12-06-work-root"
+const buildVersion = "2026-12-09-work-root"
 
 func main() {
 	flag.Parse()
@@ -420,9 +420,18 @@ func adoptLegacyFiles(outputDir, workDir string, names ...string) int {
 }
 
 // adoptLegacyDir moves a legacy staging subtree (the .processing
-// partials) into the work root, keeping its shape. Partials are dead
-// weight — each job removes its own before encoding — but they do
-// not belong in the output tree either.
+// partials) into the work root, keeping its shape, then removes the
+// drained legacy tree — directories bottom-up, children first
+// (WalkDir visits parents before children, so the collected order
+// reversed is the removal order). Partials are dead weight — each
+// job removes its own before encoding — but they do not belong in
+// the output tree either, and neither does the empty skeleton the
+// drained tree would otherwise leave behind (the soak's finding:
+// a single os.Remove on the top dir fails ENOTEMPTY whenever real
+// libraries' nested partials made subdirectories). os.Remove per
+// directory keeps the leave-on-failure contract: anything unreadable
+// left inside refuses, keeps its parents, and the warning names it
+// for the next startup's retry.
 func adoptLegacyDir(outputDir, workDir, name string) int {
 	legacy := filepath.Join(outputDir, name)
 	adopted := filepath.Join(workDir, name)
@@ -430,14 +439,16 @@ func adoptLegacyDir(outputDir, workDir, name string) int {
 		return 0
 	}
 	moved := 0
+	var dirs []string
 	_ = filepath.WalkDir(legacy, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
-			return nil
+			return nil // no legacy tree, or an unreadable subtree: leave it
 		}
 		if err := skipWorkRoot(workDir, path, d); err != nil {
 			return err
 		}
 		if d.IsDir() {
+			dirs = append(dirs, path)
 			return os.MkdirAll(filepath.Join(adopted, relUnder(legacy, path)), 0o775)
 		}
 		data, err := os.ReadFile(path)
@@ -455,11 +466,11 @@ func adoptLegacyDir(outputDir, workDir, name string) int {
 		}
 		return nil
 	})
-	// The legacy staging dir itself: removed only if now empty.
-	// Anything unreadable left inside keeps it — the next startup
-	// retries, and the operator sees the leftover in the output tree.
-	if err := os.Remove(legacy); err != nil {
-		log.Printf("warning: legacy staging dir %s could not be removed: %v", legacy, err)
+	for i := len(dirs) - 1; i >= 0; i-- {
+		_ = os.Remove(dirs[i]) // refuses safely on a dir with leftovers
+	}
+	if _, err := os.Stat(legacy); err == nil {
+		log.Printf("warning: legacy staging dir %s could not be fully removed — something inside did not move; the next startup retries", legacy)
 	}
 	return moved
 }
