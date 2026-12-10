@@ -234,6 +234,11 @@ cp .env.example .env
 #    ("handbrake-batch default" — same file as default-preset.json in
 #    the repo, which you can copy as a starting point).
 
+# 3b. Optional: to override any watcher knob, copy the example
+#    config.json into your config mount — every value in it is the
+#    baked-in default, so edit what you want, delete what you don't.
+cp config.example.json ./config/config.json
+
 # 4. Build and run.
 docker compose up --build
 
@@ -272,7 +277,8 @@ built and pushed by the same gate that cut the tag (ADR 0005).
 handbrake-batch/
 ├── Dockerfile                   # Multi-stage image (Go builder + Debian slim)
 ├── docker-compose.yml           # Single service, three volume mounts
-├── .env.example                 # Environment variable defaults
+├── .env.example                 # Orchestrator environment keys (ADR 0013)
+├── config.example.json          # Copy-safe config.json starting point (ADR 0013)
 ├── README.md                    # This file
 ├── GLOSSARY.md                  # Domain terms
 ├── default-preset.json           # The watcher's default HandBrake preset
@@ -305,8 +311,11 @@ Since v1.3.0 (ADR 0013) the surfaces split by **who needs to know**:
   volumes, port mappings, and the healthcheck; env is their permanent home.
 - **`/config/config.json`** owns every behavioral knob — what the watcher
   decides at runtime. The file is optional: every key has a baked-in
-  default, and a deployment that mounts no config.json gets them. Env
-  forms of these keys **still work in v1.3.0** but log a deprecation
+  default, and a deployment that mounts no config.json gets them. The
+  repo ships **`config.example.json`** as a copy-safe starting point —
+  every value is the baked-in default, so an unedited copy changes
+  nothing until you edit it (`cp config.example.json /path/to/config/config.json`).
+  Env forms of these keys **still work in v1.3.0** but log a deprecation
   warning at startup naming the key's config.json home; **v2.0 removes
   them**, logging any still-set value as ignored (ADR 0012's rule: a
   missed migration is visible, never silent). Durations are strings

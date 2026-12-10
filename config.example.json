@@ -1,0 +1,16 @@
+{
+  "PRESET_FILE": "/config/preset.json",
+  "PRESET_NAME": "handbrake-batch default",
+  "HAND_BRAKE": "/usr/local/bin/HandBrakeCLI",
+  "FFPROBE": "/usr/bin/ffprobe",
+  "DRY_RUN": 0,
+  "MAX_JOBS": 1,
+  "STABILITY_SECONDS": 60,
+  "MAX_ATTEMPTS": 5,
+  "SHUTDOWN_GRACE": 300,
+  "POLL_INTERVAL": "5s",
+  "HISTORY_MAX_ENTRIES": 10000,
+  "SKIP_EXISTING_ON_START": 0,
+  "DEBUG_LOGGING": 0,
+  "OUTPUT_MAPPINGS": []
+}
