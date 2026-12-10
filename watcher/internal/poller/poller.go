@@ -55,17 +55,7 @@ type Poller struct {
 	mu               sync.Mutex
 	pending          map[string]*pendingFile // keyed by path
 	stop             chan struct{}
-	debug            bool // debug logging enabled via DEBUG_LOGGING env var
-}
-
-// debugEnabled reports whether DEBUG_LOGGING is set to a truthy value.
-func debugEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("DEBUG_LOGGING"))) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
-	}
+	debug            bool // debug logging, passed in from config (the DEBUG_LOGGING key, ADR 0013)
 }
 
 // debugf logs only when debug logging is enabled.
@@ -88,7 +78,10 @@ type pendingFile struct {
 // non-nil, is invoked once per polling-loop iteration; the watcher uses it to
 // refresh the heartbeat file so its freshness proves the discovery pipeline
 // (not just the process) is alive.
-func New(inputDir string, stabilitySeconds int, onChange func(string), onTick func()) *Poller {
+// debug enables the poller's verbose logging — the config.json
+// DEBUG_LOGGING key, passed in by the watcher: the poller no longer
+// reads the environment itself (ADR 0013).
+func New(inputDir string, stabilitySeconds int, debug bool, onChange func(string), onTick func()) *Poller {
 	return &Poller{
 		inputDir:         inputDir,
 		stabilitySeconds: stabilitySeconds,
@@ -96,7 +89,7 @@ func New(inputDir string, stabilitySeconds int, onChange func(string), onTick fu
 		onTick:           onTick,
 		pending:          make(map[string]*pendingFile),
 		stop:             make(chan struct{}),
-		debug:            debugEnabled(),
+		debug:            debug,
 	}
 }
 

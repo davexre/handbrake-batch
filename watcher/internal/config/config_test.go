@@ -210,3 +210,106 @@ func TestWorkDirEnvAndJSONOverride(t *testing.T) {
 		}
 	})
 }
+
+// The deprecation surface (ADR 0013): every moved knob set in the
+// environment is flagged — honored this release, named at startup,
+// removed in v2.0. Orchestrator-level keys are deliberately not on
+// the list: env is their permanent home.
+func TestDeprecatedEnvListsMovedKnobs(t *testing.T) {
+	t.Setenv("INPUT_DIR", t.TempDir())
+	t.Setenv("OUTPUT_DIR", t.TempDir())
+	t.Setenv("CONFIG_DIR", t.TempDir())
+
+	t.Run("nothing set, nothing deprecated", func(t *testing.T) {
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if len(cfg.DeprecatedEnv) != 0 {
+			t.Errorf("DeprecatedEnv = %v, want empty", cfg.DeprecatedEnv)
+		}
+	})
+
+	t.Run("a moved knob set in the environment is named", func(t *testing.T) {
+		t.Setenv("MAX_ATTEMPTS", "10")
+		t.Setenv("STABILITY_SECONDS", "30")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if len(cfg.DeprecatedEnv) != 2 {
+			t.Fatalf("DeprecatedEnv = %v, want the two moved knobs", cfg.DeprecatedEnv)
+		}
+		for _, want := range []string{"MAX_ATTEMPTS", "STABILITY_SECONDS"} {
+			found := false
+			for _, got := range cfg.DeprecatedEnv {
+				if got == want {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("DeprecatedEnv missing %s: %v", want, cfg.DeprecatedEnv)
+			}
+		}
+	})
+
+	t.Run("orchestrator keys are never deprecated", func(t *testing.T) {
+		t.Setenv("WORK_DIR", t.TempDir())
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if len(cfg.DeprecatedEnv) != 0 {
+			t.Errorf("WORK_DIR is env's permanent home: DeprecatedEnv = %v", cfg.DeprecatedEnv)
+		}
+	})
+
+	t.Run("the deprecated env form still wins, as documented", func(t *testing.T) {
+		// v1.3.0 honors the env form — the warning changes nothing.
+		t.Setenv("MAX_ATTEMPTS", "10")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.MaxAttempts != 10 {
+			t.Errorf("MaxAttempts = %d, want the env value 10 still honored", cfg.MaxAttempts)
+		}
+	})
+}
+
+// DEBUG_LOGGING joins the documented surfaces (ADR 0013): a config.json
+// key and a (deprecated) env form, default off — its true default all
+// along, whatever the repo compose used to set by accident.
+func TestDebugLoggingConfigSurface(t *testing.T) {
+	t.Setenv("INPUT_DIR", t.TempDir())
+	t.Setenv("OUTPUT_DIR", t.TempDir())
+	t.Setenv("CONFIG_DIR", t.TempDir())
+	dir, _ := os.LookupEnv("CONFIG_DIR")
+
+	t.Run("default off", func(t *testing.T) {
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.DebugLogging {
+			t.Error("debug logging must default to off")
+		}
+	})
+
+	t.Run("json enables it", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(dir, "config.json"),
+			[]byte(`{"DEBUG_LOGGING": true}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if !cfg.DebugLogging {
+			t.Error("the config.json key did not enable debug logging")
+		}
+		if len(cfg.DeprecatedEnv) != 0 {
+			t.Errorf("a config.json-only setting must not deprecate: %v", cfg.DeprecatedEnv)
+		}
+	})
+}
