@@ -117,7 +117,15 @@ wait_for '[ -e "$OUT/.heartbeat" ] && echo yes || echo no' "heartbeat at the out
 [ -e "$OUT/.history.jsonl" ] || { echo "FAIL: no legacy journal at the output root"; exit 1; }
 COUNT1=$(invocations)
 [ "$COUNT1" = "2" ] || { echo "FAIL: invocations=$COUNT1, want 2"; exit 1; }
-echo "phase1: 1 startup-skip + 1 failure sidecar + journal + marker + heartbeat in the output tree (invocations=$COUNT1)"
+# A killed-encode stand-in: a nested partial the watcher never got to
+# publish or remove. Real libraries leave this shape behind (a
+# container killed mid-encode), and the first draft of this smoke
+# never created it — both its jobs' partials were consumed, so the
+# adoption removed a flat empty dir and the empty-skeleton case
+# never fired (the soak caught what the smoke could not see).
+mkdir -p "$OUT/.processing/Show"
+printf 'killed-mid-encode' > "$OUT/.processing/Show/S01E01.m4v"
+echo "phase1: 1 startup-skip + 1 failure sidecar + journal + marker + heartbeat in the output tree, plus a killed-encode partial (invocations=$COUNT1)"
 
 echo "== phase 2: WORK_DIR activates — startup adopts the legacy state =="
 kill -TERM $WPID; wait $WPID 2>/dev/null || true
@@ -134,6 +142,7 @@ for f in .history.jsonl .heartbeat .startup-skip.done old.m4v.failed broken.m4v.
   [ -e "$OUT/$f" ] && { echo "FAIL: $f survived in the output tree"; exit 1; }
 done
 [ -e "$OUT/.processing" ] && { echo "FAIL: the legacy staging tree survived"; exit 1; }
+[ -e "$WORK/.processing/Show/S01E01.m4v" ] || { echo "FAIL: the killed-encode partial did not move tree-shaped"; exit 1; }
 for f in .history.jsonl .startup-skip.done old.m4v.failed broken.m4v.failed; do
   [ -e "$WORK/$f" ] || { echo "FAIL: $f missing from the work root"; ls -la "$WORK"; exit 1; }
 done

@@ -749,3 +749,26 @@ func TestRunJobFailureSidecarAtWorkRoot(t *testing.T) {
 		t.Errorf("the failure sidecar landed next to the output despite the work root: %v", err)
 	}
 }
+
+// The soak's finding: adoption moved every partial out but left the
+// drained legacy tree behind as an empty directory skeleton — the
+// top-level os.Remove fails ENOTEMPTY whenever the tree had
+// subdirectories. The whole legacy .processing tree must be gone.
+func TestAdoptWorkRootRemovesDrainedStagingSkeleton(t *testing.T) {
+	output, work := t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(output, ".processing", "Show"), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(output, ".processing", "Show", "S01E01.m4v"), []byte("partial"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	adoptWorkRoot(output, work)
+
+	if _, err := os.Stat(filepath.Join(work, ".processing", "Show", "S01E01.m4v")); err != nil {
+		t.Fatalf("the partial did not move: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(output, ".processing")); !os.IsNotExist(err) {
+		t.Errorf("the drained legacy staging tree survived as an empty skeleton: %v", err)
+	}
+}
