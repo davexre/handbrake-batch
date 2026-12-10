@@ -606,8 +606,16 @@ published image*. First-time setup (Docker Hub token, repo secrets,
 server login) is walked through by
 `scripts/provision-publish-credentials.sh`.
 
-**Versioning policy:** fixes → patch, features → minor, behavior-contract
-changes → major; you pick the number each time. **Two identities, tied
+**Versioning policy** (ADR 0012): fixes → patch, features → minor,
+breaking → major; you pick the number each release, and the changelog
+names the call and why. **Breaking** means anything that can change a
+running deployment's behavior without the operator acting: a config knob
+that stops being read, a changed default, moved state, a changed file
+format, or a new startup refusal. **Removed surfaces owe a warning
+release:** a knob slated for removal keeps working for one release
+while logging a loud deprecation that names its replacement; the next
+release removes it, and any still-set value logs at startup as ignored
+— a missed migration is visible, never silent. **Two identities, tied
 per release:** the tag is what users report; the `buildVersion`
 date-string in the startup log is what a soak pinpoints (`build=…`), and
 each changelog section records the build string it shipped.
