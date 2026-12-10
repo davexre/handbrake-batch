@@ -297,17 +297,36 @@ handbrake-batch/
 
 ## Configuration
 
-All settings are environment variables (`.env.example` documents them). The
-watcher also reads an optional flat JSON file at `/config/config.json` whose
-keys mirror the env var names; env vars take precedence. One key outgrew that
-mirror: `OUTPUT_MAPPINGS` is a **list** and lives only in config.json — see
-*Output mapping*.
+Since v1.3.0 (ADR 0013) the surfaces split by **who needs to know**:
+
+- **Environment variables** carry only what the container orchestrator must
+  know before the watcher starts — the mount topology, the config locator,
+  the published port, the process identity. Compose interpolates them for
+  volumes, port mappings, and the healthcheck; env is their permanent home.
+- **`/config/config.json`** owns every behavioral knob — what the watcher
+  decides at runtime. The file is optional: every key has a baked-in
+  default, and a deployment that mounts no config.json gets them. Env
+  forms of these keys **still work in v1.3.0** but log a deprecation
+  warning at startup naming the key's config.json home; **v2.0 removes
+  them**, logging any still-set value as ignored (ADR 0012's rule: a
+  missed migration is visible, never silent). Durations are strings
+  (`"5s"`, `"300"`); numbers may be bare or quoted.
+
+### Orchestrator environment (compose)
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `INPUT_DIR` | `/input` | Watched source folder (read-only mount) |
 | `OUTPUT_DIR` | `/output` | Published `.m4v` destination folder |
-| `CONFIG_DIR` | `/config` | Preset + config mount |
+| `CONFIG_DIR` | `/config` | Preset + config mount; where config.json is found |
+| `WORK_DIR` | *(unset: `OUTPUT_DIR`)* | Work root for everything that is not an output — `.processing` staging, `.failed` sidecars, journal, heartbeat, census marker (ADR 0011). Unset means the pre-option layout, sidecars next to outputs; the first startup under a different root migrates the legacy state files, logging what moved. Compose interpolates it for the healthcheck, so set it here |
+| `API_PORT` | `8080` | Dashboard + HTTP API listen port (no auth; LAN-only) |
+| `PUID` / `PGID` | — | Process identity, applied by compose's `user:` line **before the watcher exists**; the watcher itself never reads these |
+
+### Watcher configuration (`/config/config.json`)
+
+| Key | Default | Meaning |
+|---|---|---|
 | `PRESET_FILE` | `/config/preset.json` | HandBrake preset JSON path |
 | `PRESET_NAME` | `handbrake-batch default` | HandBrake preset name (from JSON) |
 | `HAND_BRAKE` | `/usr/local/bin/HandBrakeCLI` | HandBrakeCLI executable |
@@ -318,10 +337,10 @@ mirror: `OUTPUT_MAPPINGS` is a **list** and lives only in config.json — see
 | `MAX_ATTEMPTS` | `5` | Retries before a job is parked |
 | `SHUTDOWN_GRACE` | `300` | Seconds to let in-flight encode finish on SIGTERM |
 | `POLL_INTERVAL` | `5s` | Fallback poll interval (fsnotify primary) |
-| `HISTORY_MAX_ENTRIES` | `10000` | Completion journal cap (`<output>/.history.jsonl`); oldest pruned first |
+| `HISTORY_MAX_ENTRIES` | `10000` | Completion journal cap; oldest pruned first |
 | `SKIP_EXISTING_ON_START` | `0` | `1` = at this startup (if the census hasn't run yet), files already in the input tree are durably recorded as skipped instead of processed; only files that arrive or change afterwards are handled (ADR 0009) |
-| `WORK_DIR` | *(unset: `OUTPUT_DIR`)* | Work root for everything that is not an output — `.processing` staging, `.failed` sidecars, journal, heartbeat, census marker (ADR 0011). Unset means the pre-option layout, sidecars next to outputs; the first startup under a different root migrates the legacy state files, logging what moved |
-| `API_PORT` | `8080` | Dashboard + HTTP API listen port (no auth; LAN-only) |
+| `DEBUG_LOGGING` | `0` | `1` = the poller's verbose logging — a documented key at last (ADR 0013): until now the env var was read by the poller directly, outside every documented surface |
+| `OUTPUT_MAPPINGS` | *(unset)* | The ordered rule list rewriting input-relative paths into the output tree (ADR 0010) — a list, so **config.json-only**, no env form |
 
 ## Sonarr quality upgrades
 
@@ -390,33 +409,37 @@ services:
     image: handbrake-batch:latest
     container_name: handbrake-batch
     restart: unless-stopped
+    # Identity: applied here, before the watcher exists — the orchestrator's
+    # job (ADR 0013); the watcher itself never reads PUID/PGID.
+    user: "${PUID}:${PGID}"
     environment:
+      # Orchestrator-level settings only (ADR 0013): what compose must
+      # know before the watcher starts. Every behavioral knob lives in
+      # /config/config.json — the README's Configuration section lists
+      # them. Env forms of the moved knobs still work this release but
+      # log a deprecation warning at startup; v2.0 removes them.
       - INPUT_DIR=/input
       - OUTPUT_DIR=/output
       - CONFIG_DIR=/config
-      - PRESET_FILE=/config/preset.json
-      - PRESET_NAME=handbrake-batch default
-      - HAND_BRAKE=/usr/local/bin/HandBrakeCLI
-      - FFPROBE=/usr/bin/ffprobe
-      - DRY_RUN=0
-      - SKIP_EXISTING_ON_START=0
       # Work root (ADR 0011): everything that is not an output — staging,
       # sidecars, journal, heartbeat, census marker. Defaults to /output;
-      # set it (and mount it) to keep the published tree clean.
+      # set it (and mount it) to keep the published tree clean. The
+      # healthcheck interpolates it below, so it stays env.
       - WORK_DIR=${WORK_DIR:-/output}
-      - MAX_JOBS=2
-      - STABILITY_SECONDS=60
-      - MAX_ATTEMPTS=5
-      - SHUTDOWN_GRACE=300
-      - POLL_INTERVAL=5s
-      - API_PORT=8080
+      # Identity: applied by the user: line below; the watcher never
+      # reads these.
+      - PUID=13013
+      - PGID=13000
     volumes:
       # Watched source folder — mounted read-only so the container cannot modify it.
       - /mnt/media/input:/input:ro
       # Processed .m4v files land here, mirrored from input's folder structure.
       - /mnt/media/output:/output
-      # HandBrake preset JSON and optional config.json.
+      # HandBrake preset JSON and config.json (the watcher's behavioral
+      # configuration, ADR 0013).
       - /mnt/media/config:/config:ro
+      # The work root, when WORK_DIR is set (ADR 0011).
+      - /mnt/media/work:/work
     # Dashboard + HTTP API. The host port is env-tunable; the container
     # always listens on 8080. No auth by design — LAN-only trust model
     # (docs/adr/0003).
