@@ -193,7 +193,13 @@ func (p *Poller) Run(ctx context.Context, onCandidate func(string), onStartup fu
 	watcher, err := fsnotify.NewWatcher()
 	if err == nil {
 		defer watcher.Close()
-		if err := watcher.Add(p.inputDir); err == nil {
+		// The Add error gets its own name deliberately: the first
+		// draft shadowed it with the if-statement's err and the
+		// fallback log printed the outer (nil) error — every
+		// read-only-mount deployment logged "<nil>" instead of the
+		// actual Add failure.
+		addErr := watcher.Add(p.inputDir)
+		if addErr == nil {
 			log.Printf("watching with fsnotify: dir=%s", p.inputDir)
 			// Run fsnotify for low-latency event delivery, with polling as a
 			// concurrent safety net. On Linux (notably Docker overlayfs with
@@ -203,7 +209,7 @@ func (p *Poller) Run(ctx context.Context, onCandidate func(string), onStartup fu
 			go p.runFSNotify(ctx, watcher, cb)
 			return p.runPolling(ctx, pollInterval, cb)
 		}
-		log.Printf("fsnotify watch failed, falling back to polling: %v", err)
+		log.Printf("fsnotify watch failed, falling back to polling: %v", addErr)
 	} else {
 		log.Printf("fsnotify unavailable, falling back to polling: %v", err)
 	}
