@@ -6,6 +6,247 @@ previous tag. Sections are generated — never hand-edited; if a
 section is wrong, the fix belongs in the generator or the commits,
 not in this file.
 
+## v1.3.0 — 2026-12-10
+
+Build: `2026-12-09-config-surface`
+
+### Documentation
+
+- **docs: close out workstreams 12 and 13 in the ledger**
+  Post-soak close-out, the PR #42/#47 pattern. Both rows verified
+  against reality before editing: PRs #48 and #49 MERGED (2026-12-10),
+  issue #43 CLOSED via the PR body.
+
+  Row 12 records the standard with its first application riding in the
+  same cycle: v1.3.0 re-homes the moved knobs and warns, v2.0.0 is the
+  planned removal event. Row 13 records the milestone title's question
+  resolved as both — "1.3 (or 2.x or...?)" is 1.3.0 now AND a planned
+  2.0.0 — with the smoke set modeling the config.json surface and
+  pinning itself to zero deprecation warnings.
+
+  Two pieces of bookkeeping ride with this close-out, both done from
+  the operator's standing instructions rather than new decisions:
+
+  - Issue #44 closes: its deliverable (the versioning standard) landed
+    via PR #48 — ADR 0012 records the answers, the README's Releasing
+    section carries the standard. The PR body never carried the
+    closing keyword (a miss on my side), so it closes here with the
+    merge as its record.
+  - The v2.0 removal event parks as its own issue, labeled parking-lot,
+    with its motivation and today's open questions recorded: ADR 0013's
+    DeprecatedEnvKeys is exactly the list v2.0.0 deletes, with
+    still-set values logging as ignored (ADR 0012's visibility rule).
+    The open questions are the operator's to answer when the time
+    comes, never a silent guess: how long the warning window runs,
+    and whether v2.0.0 carries anything else breaking or is the
+    single-change removal.
+
+- **docs: ledger row 13 references PR #49**
+
+- **docs: compose, .env.example, and README for the config surface split**
+  The README's Configuration section inverts its framing: the
+  orchestrator env table (six rows — mount topology, config locator,
+  work root, port, identity) sits beside the config.json table
+  (fourteen keys, every behavioral knob, DEBUG_LOGGING documented for
+  the first time), with the deprecation contract stated between them
+  — env forms of the moved keys still work in v1.3.0 and log their
+  config.json home; v2.0 removes them, logging still-set values as
+  ignored.
+
+  Both compose surfaces — the repo's docker-compose.yml and the
+  README's full example — shrink to the orchestrator set. The full
+  example also gains the user: line it referenced but never had (the
+  identity comment pointed at nothing) and the work-root volume entry,
+  matching what an operator copying it would actually need.
+
+  .env.example slims to the orchestrator keys and gains a commented
+  config.json starting point — the same closing of the copy-from
+  reference gap as the SKIP_EXISTING_ON_START and OUTPUT_MAPPINGS
+  notes before it: an operator wiring from the example alone now sees
+  where the knobs live, not just where they no longer do.
+
+- **docs: ledger row 12 references PR #48**
+
+
+### Internal
+
+- **config: ship config.example.json, the copy-safe starting point**
+  The new canonical surface gets its reference file, the way
+  .env.example serves the env side: every documented config.json key,
+  each at its baked-in default, OUTPUT_MAPPINGS an empty list — so
+  "cp config.example.json /path/to/config/config.json" changes nothing
+  until the operator edits it. Deliberately valid JSON with no
+  comments: the file gets copied verbatim, and a commented example
+  would be a parse error the moment someone followed our own docs —
+  the documented-pull-that-cannot-work class the repo keeps closing.
+
+  Pinned by TestShippedExampleIsCopySafe on both properties: the file
+  parses, and its key set and values equal the documented defaults
+  with no orchestrator key in sight. The canonical object inside the
+  test is intentional duplication — if the example drifts from the
+  defaults, the test names the diff, the same discipline that pins
+  the builtin preset against the Dockerfile.
+
+  README gains the copy line in the Configuration section and the
+  quick start (step 3b), and the directory layout lists the file;
+  .env.example's commented JSON block becomes a pointer to the real
+  file — one source of truth for the knob shape instead of two.
+
+  Gate: go vet + go test -race (182 tests) green.
+
+- **smoke: the five smokes model the config.json surface (ADR 0013)**
+  Every smoke's behavioral knobs — the fake binaries, the stability
+  window, the poll interval, the attempt budget, the census option,
+  the preset path — move from exported env vars into its $CFG
+  config.json, because the smokes model deployments and the canonical
+  deployment is config.json now. The orchestrator keys stay env
+  (API_PORT, CONFIG_DIR; the -input/-output/-work flags were already
+  the flag surface). The oldest three smokes never even set
+  CONFIG_DIR — they get it now, since config.json has to be findable.
+
+  The work-root smoke's CFG2 phase carries the same knob shape plus
+  its broken OUTPUT_MAPPINGS rule, so the refusal demonstrably comes
+  from the mapping gate and not from some other misconfiguration; the
+  inline PRESET_FILE env that phase used goes away with the rest.
+
+  The migration pins itself: after each smoke's first watcher start,
+  the log must contain zero deprecation warnings — a smoke that
+  regressed to exporting a moved knob would fail its own run.
+
+  Gate: all five smokes green on the migrated surface, plus go vet +
+  go test -race (181 tests).
+
+- **config: config.json owns the watcher's knobs; env forms deprecated (issue #43)**
+  The surface splits by who needs to know (ADR 0013, the operator's
+  2026-12-09 answers): environment variables keep only what the
+  orchestrator must know before the watcher starts — INPUT_DIR,
+  OUTPUT_DIR, WORK_DIR, CONFIG_DIR, API_PORT, PUID/PGID, build args
+  — and /config/config.json owns every behavioral knob: PRESET_FILE,
+  PRESET_NAME, HAND_BRAKE, FFPROBE, DRY_RUN, MAX_JOBS,
+  STABILITY_SECONDS, MAX_ATTEMPTS, SHUTDOWN_GRACE, POLL_INTERVAL,
+  HISTORY_MAX_ENTRIES, SKIP_EXISTING_ON_START, DEBUG_LOGGING.
+
+  The env forms of the moved knobs follow ADR 0012's deprecation rule
+  (v1.3.0 honors + warns, v2.0.0 removes with ignored-value logs):
+  Load gains Config.DeprecatedEnv — the moved keys set in this
+  deployment — and main logs each entry naming its config.json home.
+  Deliberately data, not log text, so the behavior is unit-testable;
+  the list is also exactly what v2.0.0 deletes. Env precedence is
+  unchanged this release: a set env var still wins, now with its
+  warning.
+
+  DEBUG_LOGGING joins the documented surfaces at last. It was the one
+  knob read outside every one of them — the poller read the env var
+  directly, the README table and config.json never mentioned it, and
+  the repo compose turned it on by accident of history. Now a
+  config.json key with the same truthy parsing as its siblings,
+  default off — its true default all along — passed into the poller
+  by the watcher, which no longer reads the environment itself.
+
+  The audit the migration forced: two phantom surfaces died. PUID and
+  PGID were read into the Config struct by no consumer — identity is
+  compose's user: line, applied before the process exists; they stay
+  env for the orchestrator and the config package stops pretending it
+  owns them. DEBOUNCE_MS has been consumed by nothing since the
+  hbbatch port. Both removals are behavior-neutral (nothing consumed
+  them), so they ride this workstream instead of waiting for a major:
+  the surface shrinks to what is real.
+
+  buildVersion bumps to 2026-12-09-config-surface so the soak
+  identifies the build.
+
+  Gate: go vet + go test -race (181 tests) + all five smokes green —
+  each migrated to the config.json surface in the next commit, so the
+  smokes model the canonical deployment and their logs carry zero
+  deprecation warnings.
+
+- **ADR 0013: config surface — config.json owns the watcher's knobs**
+  Issue #43: docker-compose.yml carried eighteen environment
+  variables, most of them behavioral knobs. The operator's principle:
+  only what the orchestrator needs before the watcher starts belongs
+  in env; everything else goes to config.json.
+
+  The operator answered on 2026-12-09:
+
+  - The line: env keeps the mount topology (INPUT_DIR, OUTPUT_DIR,
+    WORK_DIR — compose interpolates them for volumes and the
+    healthcheck), the bootstrap locator (CONFIG_DIR), the host port
+    (API_PORT), the process identity (PUID/PGID — the user: line),
+    and the build args. Every behavioral knob — PRESET_FILE,
+    PRESET_NAME, HAND_BRAKE, FFPROBE, DRY_RUN, MAX_JOBS,
+    STABILITY_SECONDS, MAX_ATTEMPTS, SHUTDOWN_GRACE, POLL_INTERVAL,
+    HISTORY_MAX_ENTRIES, SKIP_EXISTING_ON_START, DEBUG_LOGGING —
+    becomes config.json.
+  - The env forms of moved knobs follow ADR 0012's rule: v1.3.0
+    honors them with a loud deprecation warning naming their
+    config.json key; v2.0.0 removes them with ignored-value logs.
+    The milestone title resolves as both — 1.3.0 now, 2.0.0 as the
+    planned removal event.
+  - DEBUG_LOGGING folds into the config package: it was read by the
+    poller directly, outside every documented surface, and the repo
+    compose turned it on by accident of history. A config.json key
+    now, default off — its true default all along — and documented
+    for the first time.
+
+  Drawing the line honestly forced an audit, and two knobs turned out
+  to be phantom surfaces: PUID/PGID are read into the Config struct by
+  no consumer (identity is compose's user: line — they stay env for
+  the orchestrator, and the dead fields go), and DEBOUNCE_MS has been
+  consumed by nothing since the hbbatch port. Both removals are
+  behavior-neutral, so they ride this workstream instead of waiting
+  for a major: the surface shrinks to what is real.
+
+  The mechanism is data, not log text: Config.DeprecatedEnv lists the
+  moved keys set in this deployment; Load populates it; main logs
+  each entry naming its config.json home. Unit-testable, and the
+  moved-keys list is exactly what v2.0.0 deletes. Env precedence is
+  unchanged for v1.3.0 — a set env var still wins, now with its
+  warning.
+
+  The smokes migrate with the surface — each writes its behavioral
+  knobs into its config.json, because the smokes model deployments
+  and the canonical deployment is now config.json. That also pins
+  the migration: a smoke log must contain zero deprecation warnings.
+
+  Ledger row 13 opened; the behavior lands as the next commits on
+  this branch, stacked on the versioning standard (PR #48) it cites.
+
+- **ADR 0012: versioning standard — breaking defined; removals owe a warning release**
+  Issue #44 asked what the standard should be when a release breaks
+  things: bump the major? Minor? The README carried a one-line triad
+  (fixes -> patch, features -> minor, behavior-contract -> major;
+  pick the number each time) — enough for numbers, not enough for
+  edge cases.
+
+  The operator answered on 2026-12-09:
+
+  - Breaking = behavior changed without operator action: a config
+    knob that stops being read (the silent-revert danger), a changed
+    default, moved state, a changed file format, a new startup
+    refusal. The class is defined by its consequence, not by which
+    file an interface lives in.
+  - Removed surfaces owe one warning release: the deprecated knob
+    keeps working while logging its replacement; the removal release
+    then logs any still-set value as ignored. Missed migrations are
+    visible, never silent. Scoped to removals — changed defaults and
+    moved state cannot "keep working" under a warning.
+  - Latitude stays with the operator per release, but the changelog
+    names the call and why — the judgment is recoverable at the next
+    cold start, not just the result.
+
+  The rule's first application is deliberate and immediate: the
+  config-surface migration (issue #43, workstream 13, ADR 0013)
+  removes env support for the behavioral knobs — v1.3.0 re-homes
+  them into config.json while the env forms still work and warn,
+  v2.0.0 removes them loudly. The standard and its first use ship in
+  the same cycle, each citing the other; the milestone's title
+  ("1.3 (or 2.x or...?)") resolves as both — 1.3.0 now, 2.0.0 as the
+  planned removal event.
+
+  README's Releasing section grows the one-liner into the standard.
+  Docs-only: no watcher code, no buildVersion bump.
+
+  Ledger row 12 opened.
 ## v1.2.0 — 2026-12-09
 
 Build: `2026-12-09-work-root`
