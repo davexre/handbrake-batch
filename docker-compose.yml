@@ -11,20 +11,18 @@ services:
     restart: unless-stopped
     user: "${PUID}:${PGID}"
     environment:
-      # Orchestrator-level settings only (ADR 0013): what compose must
-      # know before the watcher starts — the mount topology, the config
-      # locator, and the process identity (applied by the user: line
-      # below; the watcher itself never reads PUID/PGID). Every
-      # behavioral knob lives in /config/config.json — see the README's
-      # Configuration section. Env forms of the moved knobs still work
-      # this release but log a deprecation warning at startup; v2.0
-      # removes them.
-      - INPUT_DIR=/input
-      - OUTPUT_DIR=/output
-      - CONFIG_DIR=/config
-      # Work root (ADR 0011): staging + state home; the healthcheck
-      # interpolates it below.
+      # ADR 0014: the mounts are the contract. The watcher's defaults
+      # (INPUT_DIR=/input, OUTPUT_DIR=/output, the config dir hardcoded
+      # to /config) match the volume targets below — declare nothing
+      # unless your mounts are nonstandard, and then do it in
+      # /config/config.json, not here: host paths in these env forms
+      # point the watcher at directories that do not exist inside
+      # the container (the v1.3.0 soak's outage). WORK_DIR is the one
+      # path that stays env — the healthcheck below reads it from the
+      # container's runtime environment.
       - WORK_DIR=${WORK_DIR:-/output}
+      # Identity: applied by the user: line below; the watcher never
+      # reads these.
       - PUID=13013
       - PGID=13000
     volumes:
