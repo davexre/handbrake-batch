@@ -6,6 +6,496 @@ previous tag. Sections are generated — never hand-edited; if a
 section is wrong, the fix belongs in the generator or the commits,
 not in this file.
 
+## v1.2.0 — 2026-12-09
+
+Build: `2026-12-09-work-root`
+
+### Documentation
+
+- **docs: close out workstreams 10 and 11 in the ledger**
+  Post-soak close-out, the PR #42 pattern. Both rows verified against
+  reality before editing: PR #45 and PR #46 MERGED (2026-12-09),
+  issues #40 and #41 CLOSED via the PR bodies, the milestone drained
+  to zero open issues.
+
+  Row 10 records a clean soak confirmation: the mapped deployment
+  held on real files — outputs in the rewritten tree, unmatched paths
+  mirroring, restart skips at the mapped finals.
+
+  Row 11 records the soak's one finding, the rows 8/9 style: the real
+  deployment caught the drained legacy staging skeleton before merge
+  (adoption moved every partial out but left /output/.processing's
+  empty directory husk behind — the top-level os.Remove fails
+  ENOTEMPTY on any nested tree, and real killed-encode partials are
+  nested). The fix (PR #46, build 2026-12-09-work-root) removes the
+  drained tree bottom-up and self-heals an existing leftover at the
+  next restart; pinned by a unit test that failed against the
+  pre-fix code and a smoke phase that now plants the killed-encode
+  partial the first draft never created.
+
+  The operator's soak notes end there: "no other soak notes other
+  than the bug that we already fixed."
+
+- **docs: ledger row 11 references PR #46**
+
+- **docs: README, compose, GLOSSARY, and .env.example for the work root**
+  The README gains the Work root section between Output mapping and
+  Durable state: what moves (everything that is not an output), the
+  mirrored structure, the compose shape for a separate work mount, the
+  one-time migration with its logging, and the two deployment notes —
+  the healthcheck follows the heartbeat to ${WORK_DIR:-/output}, and
+  the journal's contents never change, only its file's home. Durable
+  state's bullets and the Startup skip marker sentence gain the
+  work-root cross-references; the Configuration table documents
+  WORK_DIR; the Development section lists the new smoke.
+
+  Both compose surfaces — the repo's docker-compose.yml and the
+  README's full example — gain the interpolatable WORK_DIR entry and
+  the healthcheck path that follows it; an operator who sets WORK_DIR
+  in .env now gets a healthcheck that still finds the heartbeat
+  without editing YAML (the exact reference-gap class the repo keeps
+  closing: an option documented but unreachable from the surface an
+  operator copies from).
+
+  .env.example documents WORK_DIR like every other variable — this
+  one is a scalar, so it has an env form, unlike the mapping note two
+  entries above it.
+
+  GLOSSARY gains Work root (avoid: work dir, scratch space, state
+  dir) and Sidecar's definition names the two homes it can have.
+
+- **docs: ledger row 10 references PR #45**
+
+- **docs: README, GLOSSARY, and .env.example for the output mapping**
+  The README gains the Output mapping section between Startup skip and
+  Durable state: the rule shape, the operator's worked example, first
+  match wins with Go regexp semantics ($1 captures), the
+  extension-swap-last contract, the two guards (a rule that won't
+  compile refuses startup naming the rule; a result that would leave
+  the output tree is refused per file with the log naming it and the
+  commands answering 409), and the two sharp edges — two sources must
+  never map onto one output path (the journal keys on output, so the
+  pair re-encodes each other forever), and adopting rules on an
+  existing library moves where outputs are expected (pre-move them and
+  the inferred-completion bootstrap adopts each, or accept the
+  re-encode). How-it-works step 5 now says the final path is mirrored
+  or rewritten by the mapping, and the Configuration section states
+  config.json's first structured-key amendment to the keys-mirror-env
+  rule. The Development section lists the new smoke.
+
+  GLOSSARY gains Output mapping (avoid: path aliasing, routing,
+  rewrite table) and Input / Output's mirrored-structure sentence
+  gains the mapping's exception — the term list stays the vocabulary
+  the code and docs write in.
+
+  .env.example documents every variable, and the mapping is the first
+  setting with no env form — a comment names that, where the key
+  lives, and the rule shape, so an operator wiring from the example
+  alone does not miss the feature the way the first soak missed
+  SKIP_EXISTING_ON_START (the exact reference gap that v1.1.0's
+  "carry the option in the env surfaces" commit existed to close).
+
+- **docs: close out workstreams 8 and 9 in the ledger**
+  Both soaks passed on real files and both PRs merged; v1.1.0 carries
+  the builds. Row 8 records the soak evidence and the standing note
+  that the old pipelines two-AAC encodes persist until re-encoded;
+  row 9 records that its soak caught the nested-sidecar blind spot
+  before merge — the incident worth remembering on the next cold
+  start.
+
+
+### Internal
+
+- **release: the gate runs every smoke — the list is the glob**
+  Found while preparing the v1.2.0 cut: release.sh's gate ran exactly
+  two smokes (durable-state, web-ui) — the names as of ADR 0005. The
+  startup-skip smoke landed with v1.1.0's workstream and was never
+  added to the gate, so the v1.1.0 release shipped without its own
+  workstream's smoke in the release gate; two more smokes (output
+  mapping, work root) have landed since, and the v1.2.0 cut would
+  have repeated the gap a third time.
+
+  The fix removes the drift class instead of patching the list: the
+  gate iterates scripts/smoke-*.sh, so a new smoke joins the release
+  gate the moment its file lands, by existing. A hardcoded name list
+  is a second copy of the repo's inventory, and every copy of an
+  inventory drifts (the ADR 0001 lesson, applied to the release
+  process).
+
+  Verified by running the gate's exact loop on this tree: all five
+  smokes green, the startup-skip smoke gated for the first time. The
+  README's Releasing section states the glob; the script's header
+  comment says the same.
+
+- **work root: adoption removes the drained legacy staging tree**
+  Soak finding on the work-root branch (PR #46): activating WORK_DIR
+  moved every partial out but left /output/.processing behind as an
+  empty directory skeleton. The removal was one os.Remove on the top
+  dir — it fails ENOTEMPTY whenever the tree has subdirectories, and
+  real libraries' partials are nested (a killed encode leaves
+  .processing/Show/S01E01.m4v), so the drained skeleton survived
+  exactly the litter the work root exists to end.
+
+  The fix collects the walked directories and removes them bottom-up,
+  children first (WalkDir visits parents first, so reversed collection
+  order is the removal order), one os.Remove each: anything
+  unreadable left inside refuses and keeps its parents — the
+  leave-on-failure contract — and the warning now fires only when the
+  legacy tree genuinely survives. A fresh deployment with no
+  .processing no longer logs a could-not-remove warning either; the
+  exists-check replaced it.
+
+  Pinned at both layers the first draft missed: the unit test plants
+  the nested partial and asserts the whole tree gone (demonstrated
+  failing against the pre-fix code before the fix was applied), and
+  the smoke's phase 1 now plants a killed-encode partial before
+  adoption — its jobs' partials were always consumed, so adoption
+  always removed a flat empty dir and the skeleton case never fired.
+  Phase 2 asserts the partial moved tree-shaped AND the legacy tree
+  gone, making its existing survived-check load-bearing for the first
+  time.
+
+  Self-healing: adoption runs at every startup while WORK_DIR is set,
+  so a deployment already carrying the leftover skeleton (the soak's)
+  has it removed by the next restart of this build — no manual rm
+  needed.
+
+  buildVersion bumps to 2026-12-09-work-root so the re-soak identifies
+  the fixed build.
+
+  Gate: go vet + go test -race (173 tests) + the work-root smoke green
+  with the planted partial.
+
+- **smoke: process-level work-root smoke (ADR 0011)**
+  scripts/smoke-work-root.sh drives the relocation with the real
+  watcher build and fake binaries, fresh phases, the house pattern of
+  its four siblings — with a fake HandBrakeCLI that fails only the
+  jobs whose output path says "broken" (exit 3, never the exit-1 skip
+  contract), so one phase can hold a success and a failure at once:
+
+  - phase 1: a legacy deployment accrues the full state family in the
+    output tree — a startup-skip mark + sidecar via the census, a
+    failure sidecar that parks (MAX_ATTEMPTS=1), the journal, the
+    census marker, the heartbeat.
+  - phase 2: -work-dir activates; the adoption announces itself and
+    reports exactly what moved (the first draft asserted 3 sidecars
+    where only 2 exist — the log's arithmetic was right and the
+    smoke's was wrong); every legacy file is asserted gone from the
+    output tree and present under the work root; the startup skip
+    restores, the journal skip holds, the failure restores parked,
+    and nothing re-encodes.
+  - phase 3: a re-armed failure writes its fresh sidecar at the WORK
+    location — the output tree stays clean through new failures, not
+    just the migration.
+  - phase 4: a restart under the work root holds every durable state
+    with zero encodes.
+
+  Two timing lessons from its first runs, both in the house style:
+  restore and skip assertions are wait_for conditions, not immediate
+  greps (the poller needs a flush tick after the API comes up), and
+  the stale heartbeat is removed by the adoption rather than moved —
+  the first draft's output-cleanliness check caught the leftover the
+  unit tests could not see.
+
+  Gate: the new smoke green, plus go vet + go test -race (172 tests)
+  and all four sibling smokes re-run green.
+
+- **work root: WORK_DIR relocates state out of the output tree (issue #41)**
+  The output tree no longer has to carry the watcher's working files:
+  WORK_DIR (env or config.json, like every scalar knob) names a work
+  root for everything that is not an output — the .processing
+  staging tree, .failed sidecars, the journal, the heartbeat, and the
+  startup-census marker. Unset, it defaults to OUTPUT_DIR and the
+  layout is byte-identical to v1.1.0: all 154 pre-existing tests
+  passed unchanged before the new ones were written.
+
+  The re-rooting is one derivation — Paths.Sidecar(final) — exactly
+  the fan-out the ADR 0010 Paths consolidation was built to absorb:
+  the planner (held, startup-skip, re-arm, failure restore), the
+  census, the four API command handlers (hold, re-arm, re-encode,
+  forget), and runJob (failure budget writes, success clears) all
+  inherit from the same instance. state.SidecarPath stays as the
+  file-naming primitive for the identity case. The sidecar mirrors the
+  output tree's structure under the work root (a sidecar for
+  output/Movies/Night.m4v lives at work/Movies/Night.m4v.failed), and
+  it composes with the output mapping: a rule that rewrites where the
+  output lands also rewrites where its state lives.
+
+  The journal's home moves (<work>/.history.jsonl); its KEYS never
+  change — entries stay keyed by final output path, so no journal
+  format change and no migration of contents. The heartbeat and the
+  census marker follow (the marker's dir parameter was already
+  abstract; main now passes the work root). The Docker healthcheck
+  must follow too — the compose update rides the docs commit.
+
+  Migration (adoptWorkRoot, ADR 0011's one-time adoption): the
+  startup that first sees a separate work root walks the output tree
+  and moves every legacy state file — sidecars through state's own
+  Load/Save (Save creates mirrored parent dirs, the nested-sidecar
+  lesson), the journal and census marker whole when the work-side file
+  is absent (a present one is authoritative), staging partials
+  tree-shaped, and the transient heartbeat removed rather than moved
+  (it is a timestamp from the old loop; the poller writes a fresh one
+  at the work root — the first draft left the stale file behind,
+  caught by the smoke's output-cleanliness check). Copy-by-content
+  then remove, never rename(2): the work root may be its own mount and
+  rename does not cross filesystems. Idempotent by construction; a
+  work root nested inside the output tree is legal but skipped, so the
+  walk can never double a path onto itself; failures log and leave
+  the legacy file in place — a state file left behind is recoverable,
+  a half-moved one is not.
+
+  One flag-wiring subtlety caught while writing it: Load defaults
+  WorkDir to the pre-flag OUTPUT_DIR, so a -output-dir flag override
+  would arm relocation against a stale path by accident — the unset
+  work root now follows the output tree wherever the flag moved it.
+
+  buildVersion bumps to 2026-12-06-work-root.
+
+  Tests at every layer: config (env beats json, unset follows a json
+  OUTPUT_DIR — which initially failed because the test env var was
+  set, not the code), Paths.Sidecar (identity, re-root, stray-path
+  fallback, composition with mapping), the planner through a work root
+  (a HELD record at the work location restores parked — the
+  load-bearing durability — a failure budget restores pending, the
+  census marks at the work location), Hold/Re-arm through the work
+  root (two test-authoring lessons: the sidecar carries the OUTPUT
+  extension, .m4v.failed, not the source's; and HandBrakeCLI exit 1
+  is the skip contract, so failure fixtures exit 3), runJob writing
+  its failure budget at the work root, and the adoption table (full
+  move, nested-work-root skip, work-side journal wins).
+
+  Gate: go vet + go test -race (172 tests) green.
+
+- **ADR 0011: state relocation — one work root for everything that is not an output**
+  Issue #41 asked for /output/.processing and the sidecar files to be
+  relocatable, "another working space that's provided potentially at
+  mount time, and defaults to /output as a root, or something like
+  that" — with the honest caveat that it departs from the original
+  design of sidecars next to output videos.
+
+  The operator answered the three open questions on 2026-12-06:
+
+  - What moves: everything that is not an output — .processing, the
+    sidecars, the journal, the heartbeat, and the census marker, one
+    work root. The issue's literal scope (.processing + sidecars) was
+    offered and declined: leaving the journal behind would silently
+    re-encode a whole library the day a fresh work root opened an
+    empty journal.
+  - Optional: WORK_DIR, defaulting to OUTPUT_DIR. A deployment that
+    sets nothing is byte-identical to v1.1.0. The required-mount
+    variant was declined for the compose churn.
+  - Migration: one-time at first activation — held flags and failure
+    budgets live in those sidecars, so ignoring the legacy files would
+    silently drop operator commands. Copy-by-content then remove,
+    deliberately not rename(2), because the work root may be its own
+    mount and rename does not cross filesystems.
+
+  The re-rooting is a Paths derivation (Paths.Sidecar), exactly the
+  fan-out the ADR 0010 consolidation was built to absorb: the
+  planner, the census, the four API command handlers, and the worker
+  inherit from one instance; state.SidecarPath stays the identity
+  primitive. Journal keys never change — only the file's home moves.
+  The healthcheck follows the heartbeat (compose gains the
+  interpolatable ${WORK_DIR:-/output} form). A work root nested inside
+  the output tree is legal but skipped by the migration walk, so the
+  walk can never double a path onto itself.
+
+  Ledger row 11 opened; the behavior lands as the next commits on this
+  branch (stacked on output-mapping, PR #45 — re-based if the soak
+  moves anything underneath it).
+
+- **smoke: process-level output-mapping smoke (ADR 0010)**
+  scripts/smoke-output-mapping.sh drives the workstream with the real
+  watcher build and fake binaries, fresh phases, the house pattern of
+  its three siblings:
+
+  - phase 1: the operator's issue #40 example — two rules rewrite
+    input/movies -> output/Film Library and input/tv -> output/TV
+    Shows (a nested show, like a real library), an unmatched path
+    mirrors, the startup log announces the mapping and lists every
+    rule, and both unmapped mirrors are asserted ABSENT — with
+    replacements that differ from the input segments by more than
+    case, because the first draft used Movies/ against movies/ and
+    macOS's case-insensitive APFS satisfied the negative check with
+    the mapped file itself (the unit-test lesson, applied before it
+    could bite the smoke).
+  - phase 2: a restart skips all three files at their MAPPED finals —
+    grep counts the skip lines, invocations stay at 3, and the frame
+    recounts "skipped":3.
+  - phase 3: a broken regex in config.json refuses startup, exits
+    non-zero, names rule 1, says "does not compile", and burns zero
+    invocations — the preset-gate precedent visible at process level.
+
+  Gate: the new smoke green, plus all three existing smokes re-run
+  green after the Paths consolidation touched the watcher's wiring
+  (go vet + go test -race, 154 tests).
+
+- **discovery: map input-relative paths through OUTPUT_MAPPINGS (issue #40)**
+  The output tree now can be structured differently from the input
+  tree: an ordered rule list in /config/config.json rewrites the
+  input-relative path ("movies/Night.mkv" -> "Film Library/Night.mkv")
+  before the .m4v extension swap, exactly as ADR 0010 records the
+  operator's 2026-12-06 answers — first match wins, $1 captures
+  expand, a path no rule matches mirrors unchanged, and a deployment
+  with no rules is byte-identical to v1.1.0.
+
+  One seam. The rules apply inside Paths (the type the previous
+  commit consolidated for exactly this): OutputRel is the guard
+  surface, Final and Processing apply it before the extension swap,
+  and the planner, the census, the four API command handlers, and
+  runJob all inherit — no caller re-derives. The queue stays
+  filesystem-ignorant; jobs carry the paths Paths derives.
+
+  Config gains its first structured key: OUTPUT_MAPPINGS is a list,
+  so it has no env form (a list doesn't fit an env var), and a
+  malformed list is a hard Load error rather than the flat keys'
+  silent skip — the rules decide where files get written, and
+  half-read rules are worse than none. The README's "keys mirror env
+  var names" contract gains its amendment.
+
+  Two guards, split by what each can see:
+
+  - Static, at startup: a rule that won't compile (or an empty
+    match, which would rewrite at every position) refuses to start,
+    naming the rule and pattern — the preset-gate precedent
+    (ADR 0008), because churning the queue against a config that
+    cannot be honored is worse than a refusal. Verified by the
+    same fake-toolchain trick as the release gate: a broken
+    "^(tv" aborts with rule 2 named.
+  - Per file, at apply time: a $1 capture can build paths static
+    validation cannot foresee, so a winning rule whose result is
+    empty, absolute, or climbs with ".." is refused — the planner
+    logs file and result and classifies nothing; the census writes
+    no mark; hold/re-arm/re-encode/forget answer 409 before any
+    mutation. The rule list is trusted operator config on a
+    LAN-trust deployment; the guard exists so a mistake cannot
+    write outside the output tree.
+
+  Tests at every layer: config parse (order, empty list, malformed,
+  empty match with the rule number), mapping semantics (first-match
+  wins over a later, more specific rule; captures; the escape
+  table), Paths derivations (mapping before the extension swap so a
+  file-renaming rule cannot fight the .m4v contract; identity when
+  bare), the planner through a mapped deployment (enqueue carries
+  the mapped staging path and the input-relative display path;
+  inferred completion records at the mapped key; the skip oracle
+  finds it there), the API commands (409 table for unmappable
+  sources; re-encode stages and forget journals at the mapped
+  paths), and the fake-binary runJob integration (publishes
+  atomically to the rewritten tree, journals at the mapped key,
+  clears a planted sidecar at the mapped final).
+
+  One test lesson folded in: the mirror-absence assertion must use a
+  replacement that differs by more than case — on macOS's
+  case-insensitive APFS, stat("movies/Night.m4v") finds
+  "Movies/Night.m4v" and a case-only rule fakes a bypass.
+
+  buildVersion bumps to 2026-12-06-output-mapping so the soak
+  identifies the build. Startup logs the active rule count and each
+  rule, so a soak can see the mapping is armed.
+
+  Gate: go vet + go test -race (154 tests) green.
+
+- **discovery: Paths — one home for the watcher's path derivations**
+  Pure refactor, no behavior change (ADR 0010's prerequisite).
+
+  The input/output/processing trees traveled as three loose strings
+  through the planner, the API deps, and the worker, and the
+  derivations were free functions (RelativePath, FinalOutputPath,
+  ProcessingOutputPath) anyone could call with any of them. That was
+  survivable while the derivations were pure arithmetic — but the
+  output mapping needs one seam, or the planner's final path and an
+  API handler's final path drift apart the first time one of them
+  forgets a rule. Exactly the disease ADR 0001 was written for.
+
+  Paths owns Relative / Final / Processing; the planner (OnStable and
+  the startup census), all four API command handlers (hold, re-arm,
+  re-encode, forget), and runJob hold the same instance main builds.
+  The queue stays filesystem-ignorant as before — jobs carry the
+  path strings Paths derives. The free functions stay exported as the
+  identity kernel Paths is built on, with doc comments pointing
+  watcher-learned files at Paths; issue #41's state relocation then
+  lands its own path family on this type instead of fanning out over
+  five callers.
+
+  main_test's processingPathFor helper stopped re-deriving the
+  processing dir by hand (filepath.Join(cfg.OutputDir, ".processing",
+  OutputName(rel))) and now goes through the same Paths the watcher
+  wires.
+
+  Gate: go vet + go test -race (132 tests) green, zero behavior
+  change — every derived string is byte-identical to before.
+
+- **ADR 0010: output mapping — rewrite where files land**
+  Issue #40 asked for the output tree to be free of the input tree's
+  structure: /input/movies -> /output/Movies, /input/tv ->
+  /output/TV Shows. Today the mirror is a contract (GLOSSARY: Input /
+  Output) enforced by the one derivation the watcher shares
+  (discovery.OutputName and its callers).
+
+  The operator answered the three open questions on 2026-12-06:
+
+  - Mechanism: ordered regex+substitution rules in an OUTPUT_MAPPINGS
+    list in /config/config.json — {"match": ..., "replace": ...},
+    first match wins, Go regexp semantics with $1 captures. No env
+    form: a list doesn't fit an env var, so config.json gains its
+    first structured key and its flat mirror rule gains an amendment.
+  - Unmatched paths mirror, exactly as today — the strict alternative
+    (refuse while any input path is unmapped) was declined because a
+    newly created input subfolder would halt the pipeline.
+  - Milestone shape: two workstreams in v1.2.0, this first; issue #41
+    (state relocation) builds on the Paths consolidation this lands.
+
+  Rules rewrite the input-relative path, not the mount path, so
+  config survives mount-point changes; the .m4v extension swap stays
+  last so directory rules are the common case and no rule fights the
+  extension contract. Validation follows the preset-gate precedent
+  (ADR 0008): a rule that won't compile refuses to start, naming the
+  rule. A mapped result that would escape the output tree is guarded
+  at apply time — the planner logs and encodes nothing — because $1
+  captures can build paths static validation cannot foresee.
+
+  Two sharp edges are named up front: two sources mapped onto one
+  output path re-encode each other forever (the journal keys on
+  output, each rediscovery of the loser mismatches), and adopting
+  rules on an existing library moves where outputs are expected —
+  pre-move them and the inferred-completion bootstrap adopts them,
+  else the tree re-encodes under the new structure.
+
+  The ADR also commits to the prerequisite refactor: the loose
+  input/output/processing strings threaded through the planner, the
+  API deps, and the worker consolidate into one discovery.Paths type
+  — the mapping needs a single home or the derivations drift the
+  first time a caller forgets a rule (the exact disease ADR 0001
+  was written for). Issue #41 then lands its state paths on the same
+  type.
+
+  Ledger row 10 opened; the behavior lands as the next commits on
+  this branch.
+
+- **release: check the toolchain before the gate**
+  The v1.1.0 cut attempt (2026-12-05) failed inside go vet with
+  "Int64 not declared by package atomic" and a trailing "note: module
+  requires Go 1.22" — technically accurate, completely undecipherable,
+  and pointing at code (the atomic skip counter) that predates every
+  recent workstream. The cause was the machine: a Go older than 1.21
+  cannot even auto-download the toolchain the module's go directive
+  requests, so the gate was never going to pass there no matter what
+  the code said.
+
+  The release gate now says that itself: before the unit suite runs,
+  the script compares `go env GOVERSION` against the module's own go
+  directive and aborts with the remedy ("install a current toolchain;
+  the Dockerfile builds with golang:1.24-bookworm, keep gate and build
+  in lockstep"). Version comparison is Bash-3.2-compatible arithmetic
+  (Go's single-digit major makes major*100+minor a total order for
+  every pairing the language will ever produce).
+
+  Verified both ways: the standalone guard with a faked go1.18.1
+  produces the abort with the remedy text; this machine's real
+  toolchain passes. No behavior change to the release flow beyond
+  failing earlier with a message a human can act on.
 ## v1.1.0 — 2026-12-05
 
 Build: `2026-12-05-startup-skip`
