@@ -6,6 +6,163 @@ previous tag. Sections are generated — never hand-edited; if a
 section is wrong, the fix belongs in the generator or the commits,
 not in this file.
 
+## v1.4.0 — 2026-12-11
+
+Build: `2026-12-10-path-surface`
+
+### Documentation
+
+- **docs: close out workstream 14 in the ledger**
+  Row 14 verified against reality before editing: PR #53 MERGED
+  (2026-12-11). The row records the two facts the next cold start
+  should carry: the smoke migration caught the -config-dir flag being
+  applied after Load — too late for the JSON lookup the flag exists
+  for — and the LoadFrom seam that fixed it doubles as the regression
+  proof; and the operator's own slimmed compose (no path env entries
+  at all) is the model deployment the ADR describes — zero
+  deprecation lines, the census armed over the real tree, the
+  healthcheck green at the work root.
+
+  With this, the v1.3.0 soak's full arc is closed: the outage's
+  immediate fixes shipped as v1.3.1, and its design lesson shipped
+  as the path surface — the mounts are the contract.
+
+- **docs: ledger row 14 references PR #53**
+
+- **docs: README, compose, .env.example for the path surface (ADR 0014)**
+  The README's Configuration section gains the refined framing: env
+  is exactly what compose interpolates (WORK_DIR, API_PORT,
+  PUID/PGID) — the config directory is not a knob but the hardcoded
+  /config mount contract with a -config-dir flag escape — and the
+  watcher's own paths (INPUT_DIR, OUTPUT_DIR) join the config.json
+  table with a warning that overrides take CONTAINER paths, the exact
+  mistake the soak made with host paths. The census gets a named
+  sentence in the intro: without SKIP_EXISTING_ON_START, every
+  discovered file is work — the soak's other lesson — and the refusal
+  gate is stated where an operator reads before filing an "it isn't
+  processing" report.
+
+  Both compose surfaces shrink to WORK_DIR plus identity, with the
+  mounts-are-the-contract comment naming the host-path trap; .env.example
+  slims to the compose-interpolated set with the same note.
+
+
+### Internal
+
+- **smoke: the five smokes take the -config-dir flag (ADR 0014)**
+  The CONFIG_DIR env form is deprecated, and the smokes model the
+  canonical deployment — so their config locator becomes the flag
+  that replaces it, passed to every watcher invocation (including the
+  output-mapping smoke's second config dir for the broken-rule phase,
+  which loses its inline CONFIG_DIR env).
+
+  This migration is also what caught the workstream's one real bug:
+  with the flag applied after Load, all five smokes failed identically
+  (the watcher refused on the default /config it had stopped using)
+  because the config directory is how config.json is FOUND — the fix
+  is the LoadFrom seam, and the smokes are the regression proof that
+  it reaches the lookup.
+
+  Their zero-deprecation pins now cover the three path keys too: a
+  smoke that regressed to exporting CONFIG_DIR would fail its own
+  run.
+
+  Gate: all five smokes green, plus go vet + go test -race (185
+  tests).
+
+- **path surface: the mounts are the contract (ADR 0014)**
+  The v1.3.0 soak broke a real deployment three ways, all one disease:
+  env forms for things the orchestrator never needed to know. The
+  operator's compose carried host paths in INPUT_DIR, OUTPUT_DIR, and
+  CONFIG_DIR while the volumes mounted container paths — the watcher
+  watched a phantom directory, read no config.json, and sat inert
+  while reporting a healthy start. The operator asked the question
+  that became this workstream: shouldn't the dir knobs live in
+  config.json, with the config dir hardcoded?
+
+  The operator's 2026-12-10 answers, recorded in ADR 0014:
+
+  - INPUT_DIR and OUTPUT_DIR become config.json keys. Compose never
+    interpolates them — the mount targets are the contract and the
+    defaults already match — so their env forms existed purely as a
+    chance to be wrong, and the soak was wrong in exactly that
+    chance. A standard-mount deployment now sets nothing.
+  - CONFIG_DIR hardcodes to /config, the bootstrap locator as an
+    image contract, with a -config-dir flag for non-docker runs and
+    the smokes. First cut of the flag applied it after Load — too
+    late for the JSON lookup that needs it — and all five smokes
+    caught the watcher refusing on the default path it had stopped
+    using; LoadFrom(configDir) is the seam, applied before the lookup.
+  - WORK_DIR stays env forever, the one genuine exception: compose
+    cannot read config.json, and the healthcheck must agree with the
+    watcher about where the heartbeat lives. The refined principle:
+    env is exactly what compose interpolates — nothing else.
+  - A phantom INPUT_DIR refuses to start, preset-gate style (ADR
+    0008's precedent as the versioning argument: a new refusal that
+    fires only on a deployment that was already nonfunctional — the
+    soak's watcher ran a whole session "healthy" against a directory
+    that did not exist). validateInputDir is a function so the gate
+    is unit-testable; the fatal names the path and its config.json
+    remedy.
+
+  The three env forms join DeprecatedEnvKeys: honored with the same
+  named-key warning as the behavioral knobs, removed in v2.0 bundled
+  with those — answering issue #50's single-change-or-bundled
+  question with its first candidate. The Dockerfile's ENV block
+  disappears entirely (the image declaring a knob's env form is the
+  exact offense PR #52 fixed for the behavioral set, and the class is
+  now dead rather than trimmed): the contract test flips to
+  TestDockerfileDeclaresNoEnv. config.example.json gains the two dir
+  keys at their defaults and its copy-safe canonical follows.
+
+  buildVersion bumps to 2026-12-10-path-surface so the soak identifies
+  the build.
+
+  Gate: go vet + go test -race (185 tests) + all five smokes green on
+  the flag-based config surface.
+
+- **ADR 0014: path surface — the mounts are the contract**
+  The v1.3.0 soak broke a real deployment three ways, all one
+  disease: env forms for things the orchestrator never needed to
+  know. The operator's compose carried host paths in INPUT_DIR,
+  OUTPUT_DIR, and CONFIG_DIR while the volumes mounted container
+  paths — the watcher watched a phantom directory, read no
+  config.json, and sat inert for a whole session while reporting a
+  healthy start. The operator's own words on the fix: shouldn't the
+  dir knobs live in config.json, with the config dir hardcoded?
+
+  The operator answered on 2026-12-10:
+
+  - INPUT_DIR and OUTPUT_DIR become config.json keys. ADR 0013
+    misclassified them — compose never interpolates them; the volume
+    mount targets are the contract and the defaults already match.
+    A standard-mount deployment now sets nothing at all.
+  - CONFIG_DIR hardcodes to /config — the bootstrap locator as an
+    image contract, with a -config-dir flag as the non-docker escape.
+  - WORK_DIR stays env permanently, the one genuine exception:
+    compose cannot read config.json, and the healthcheck must agree
+    with the watcher about where the heartbeat lives. The refined
+    principle: env is exactly what compose interpolates — nothing
+    else. (The healthcheck now reads the container's runtime env via
+    CMD-SHELL + $$, so that coupling has one source too.)
+  - A phantom INPUT_DIR at startup refuses to start, preset-gate
+    style: a visible restart-loop naming the path beats an invisible
+    zombie that logs a healthy start against a directory that does
+    not exist.
+
+  The three env forms join DeprecatedEnvKeys — v1.4.0 honors them
+  with the same warning as the behavioral knobs; v2.0.0 removes them
+  bundled with those, answering issue #50's single-change-or-bundled
+  question with its first candidate. The Dockerfile stops declaring
+  the trio entirely (the image declaring a knob's env form is the
+  exact offense PR #52 fixed for the behavioral set), and the
+  contract test pins the image to no ENV at all. The refusal gate
+  rides v1.4.0 with the preset-gate precedent as its versioning
+  argument: a new startup refusal that fires only on a deployment
+  that was already nonfunctional.
+
+  Ledger row 14 opened; the behavior lands as the next commits on
+  this branch.
 ## v1.3.1 — 2026-12-10
 
 Build: `2026-12-10-image-env`
