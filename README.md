@@ -26,10 +26,12 @@ optional GPU (VAAPI via `/dev/dri`) with a build arg.
    picks its audio and subtitle tracks (English audio preferred, forced
    subtitles burned, Foreign Audio Scan fallback); HandBrakeCLI then encodes
    it with the configured preset.
-5. **Publish** — Encodes land in `<output>/.processing/…` and are atomically
-   `mv`ed into their final path — mirrored from the input tree's structure,
-   or rewritten by the [output mapping](#output-mapping) — so consumers
-   never see a partial file.
+5. **Publish** — Encodes land in `<work>/.processing/…` and are moved into their
+   final path — mirrored from the input tree's structure, or rewritten by the
+   [output mapping](#output-mapping) — atomically, so consumers never see a
+   partial file (a same-filesystem rename, or — when the work root is its own
+   mount — a copy beside the final path followed by a rename within the
+   destination's filesystem, which is still atomic).
 6. **Failure handling** — Failed encodes get a `.failed` sidecar next to the
    *final* output path with attempt count and last error, exponential backoff
    (`2^attempt` minutes), and are parked after `MAX_ATTEMPTS` (default 5). A
