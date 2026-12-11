@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -811,5 +812,128 @@ func TestValidateInputDir(t *testing.T) {
 	}
 	if err := validateInputDir(file); err == nil {
 		t.Error("an input path that is a file must be refused")
+	}
+}
+
+// publish's cross-device fallback, tested at the piece level: the
+// real EXDEV only fires on a multi-mount deployment (the operator's
+// production soak is that path's gate — the same limitation ADR
+// 0011's migration carried), so the copy-then-rename is pinned
+// directly and the EXDEV classification is pinned on its own.
+func TestPublishCrossDevicePieces(t *testing.T) {
+	t.Run("isCrossDevice classifies EXDEV and nothing else", func(t *testing.T) {
+		exdev := &os.LinkError{Op: "rename", Old: "a", New: "b", Err: syscall.EXDEV}
+		if !isCrossDevice(exdev) {
+			t.Error("EXDEV must classify as cross-device")
+		}
+		if isCrossDevice(nil) {
+			t.Error("nil is not cross-device")
+		}
+		enoent := &os.LinkError{Op: "rename", Old: "a", New: "b", Err: syscall.ENOENT}
+		if isCrossDevice(enoent) {
+			t.Error("a same-device rename failure must NOT trigger the fallback")
+		}
+	})
+
+	t.Run("publishCrossDevice lands the file atomically-shaped", func(t *testing.T) {
+		dir := t.TempDir()
+		staging := filepath.Join(dir, "staging.m4v")
+		final := filepath.Join(dir, "out", "final.m4v")
+		// publish's contract: the destination directory exists (its
+		// MkdirAll ran) before the cross-device fallback fires.
+		if err := os.MkdirAll(filepath.Dir(final), 0o775); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(staging, []byte("encoded bytes"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// An explicit chmod beats the process umask, so the
+		// preservation claim is deterministic.
+		if err := os.Chmod(staging, 0o664); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := publishCrossDevice(staging, final); err != nil {
+			t.Fatalf("publishCrossDevice: %v", err)
+		}
+		data, err := os.ReadFile(final)
+		if err != nil || string(data) != "encoded bytes" {
+			t.Fatalf("final = %q err=%v, want the copied content", data, err)
+		}
+		info, err := os.Stat(final)
+		if err != nil || info.Mode().Perm() != 0o664 {
+			t.Errorf("final mode = %v, want the source's 0664 (the umask-002 contract rides on it): err=%v", info, err)
+		}
+		if _, err := os.Stat(staging); !os.IsNotExist(err) {
+			t.Errorf("staging copy survived the move: %v", err)
+		}
+		if _, err := os.Stat(final + ".publishing"); !os.IsNotExist(err) {
+			t.Errorf("the publish temp survived the landing rename: %v", err)
+		}
+	})
+
+	t.Run("publish creates the destination directory", func(t *testing.T) {
+		dir := t.TempDir()
+		staging := filepath.Join(dir, "staging.m4v")
+		final := filepath.Join(dir, "deep", "nested", "final.m4v")
+		if err := os.WriteFile(staging, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := publish(staging, final); err != nil {
+			t.Fatalf("publish (same-device path): %v", err)
+		}
+		if _, err := os.Stat(final); err != nil {
+			t.Fatalf("final missing: %v", err)
+		}
+	})
+}
+
+// The honesty fix (issue #58's second half): when publishing fails,
+// the job is a FAILURE — attempts burn, the sidecar records the
+// reason, the partial goes away, and above all the journal records
+// nothing. The first cut journaled completions whose outputs never
+// landed, leaving the skip oracle blind and every restart
+// re-encoding the batch. A final path whose parent is a file makes
+// MkdirAll fail deterministically on every platform.
+func TestRunJobPublishFailureIsHonestFailure(t *testing.T) {
+	cfg, q, jrnl, source, _ := stage(t, 1)
+	// runJob derives the final path from the job's RelativePath, so
+	// the blockage must sit on THAT path: make the derived final
+	// exist as a DIRECTORY, so publish's MkdirAll succeeds but the
+	// landing rename fails — a same-device, non-EXDEV failure, with
+	// a sidecar path that remains writable beside it.
+	rel := "blocked/movie.mkv"
+	final := discovery.FinalOutputPath(cfg.OutputDir, rel)
+	if err := os.MkdirAll(final, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	processing := filepath.Join(cfg.OutputDir, ".processing", "blocked", "movie.m4v")
+
+	enc := newTestEncoder(t, fakeHandBrakeWriting(t, 0))
+	stop := make(chan struct{})
+	q.Enqueue(source, processing, rel, false)
+	job := q.Dequeue()
+	if job == nil {
+		t.Fatal("setup: job did not dequeue")
+	}
+
+	runJob(0, q, enc, cfg, testPaths(cfg), stop, job, inflight.New(), jrnl)
+
+	if !q.IsParked(source) {
+		t.Fatal("a publish failure with maxAttempts=1 must park the job")
+	}
+	if _, err := os.Stat(processing); !os.IsNotExist(err) {
+		t.Errorf("the partial survived a failed publish: %v", err)
+	}
+	sidecar := state.SidecarPath(final)
+	rec, err := state.Load(sidecar)
+	if err != nil {
+		t.Fatalf("no failure sidecar for the publish failure: %v", err)
+	}
+	if rec.Attempts != 1 || rec.LastError == "" || !strings.Contains(rec.LastError, "publish failed") {
+		t.Errorf("sidecar = %+v, want attempts=1 and the publish-failure reason", rec)
+	}
+	if recOut, ok := jrnl.Get(final); ok {
+		t.Fatalf("the journal vouched an output that never landed: %+v", recOut)
 	}
 }

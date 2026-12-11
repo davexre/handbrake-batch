@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
@@ -50,7 +51,7 @@ var (
 // changes: the startup log line shows it, so `docker compose logs` always
 // reveals which code the container is actually running (the image is only
 // refreshed on an explicit `docker compose build` / `up --build`).
-const buildVersion = "2026-12-10-path-surface"
+const buildVersion = "2026-12-11-cross-device-publish"
 
 func main() {
 	flag.Parse()
@@ -675,6 +676,27 @@ func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, pat
 
 	switch {
 	case result.Success:
+		// Publish atomically as consumers can observe (issue #58):
+		// rename when staging and final share a filesystem; when the
+		// work root is its own mount, copy by content to the
+		// destination's filesystem and rename within it — the same
+		// principle the ADR 0011 migration already applies to state,
+		// applied at last to the path that moves the actual media.
+		if err := publish(job.OutputPath, finalOutputPath); err != nil {
+			// A publish failure is an encode failure in every way
+			// that matters: the file did not land, so nothing may
+			// vouch it. The first cut of the work root logged the
+			// rename failure and journaled the completion anyway —
+			// the journal vouched outputs that never existed, the
+			// skip oracle stayed blind to them, and every restart
+			// re-encoded the batch.
+			reason := fmt.Sprintf("publish failed: %v", err)
+			log.Printf("encode succeeded but publishing failed; treated as a failure: worker=%d file=%s err=%v", id, job.SourcePath, err)
+			q.MarkFailed(job.SourcePath, reason, cfg.MaxAttempts)
+			failJob(id, q, paths, stop, job, finalOutputPath, reason)
+			return
+		}
+		log.Printf("moved encoded file to final location: %s -> %s", job.OutputPath, finalOutputPath)
 		q.MarkDone(job.SourcePath)
 		// Clear the failure record at its sidecar location (the work
 		// root, or next to the FINAL output when none is configured —
@@ -683,18 +705,6 @@ func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, pat
 		// and exactly the staging-path drift ADR 0001 documented.
 		if err := state.Remove(paths.Sidecar(finalOutputPath)); err != nil {
 			log.Printf("warning: removing failure sidecar failed: file=%s err=%v", job.SourcePath, err)
-		}
-		// Move the encoded file from /output/.processing/... to its final
-		// location at /output/... so consumers always see fully-encoded files.
-		// Ensure the destination directory exists.
-		// Use 0o775 to ensure group write permission, per the umask 002
-		// contract inherited from the original hbbatch script.
-		if err := os.MkdirAll(filepath.Dir(finalOutputPath), 0o775); err != nil {
-			log.Printf("failed to create destination directory: %v", err)
-		} else if err := os.Rename(job.OutputPath, finalOutputPath); err != nil {
-			log.Printf("failed to move encoded file from processing to final location: %v", err)
-		} else {
-			log.Printf("moved encoded file to final location: %s -> %s", job.OutputPath, finalOutputPath)
 		}
 		// Journal the completion as witnessed, with the fingerprint
 		// captured at encode start: an unchanged source skips on every
@@ -728,37 +738,124 @@ func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, pat
 		// restart restores attempts and parked status (ADR 0002). A
 		// source-change cancel must NOT reach this branch — cancellations
 		// are re-processed fresh, never counted as failures.
-		writeSidecar(job, paths, finalOutputPath, result.FormatError(job.SourcePath))
-		// Remove the partial processing file so the job can be retried
-		// without the old file interfering.
-		if err := os.Remove(job.OutputPath); err != nil && !os.IsNotExist(err) {
-			log.Printf("failed to remove partial processing file: %v", err)
-		}
 		lastProgress := ""
 		if result.LastProgress != "" {
 			lastProgress = fmt.Sprintf(" progress=%s", result.LastProgress)
 		}
 		log.Printf("encode failed: worker=%d file=%s attempt=%d max=%d%s err=%s",
 			id, job.SourcePath, job.Attempts+1, cfg.MaxAttempts, lastProgress, result.FormatError(job.SourcePath))
-
-		if !q.IsParked(job.SourcePath) {
-			backoff := time.Duration(1<<(job.Attempts)) * time.Minute
-			if backoff > 24*time.Hour {
-				backoff = 24 * time.Hour
-			}
-			log.Printf("scheduling retry: worker=%d file=%s in=%v", id, job.SourcePath, backoff)
-			// Wait out the backoff, but stop waiting if the watcher is
-			// shutting down (a plain time.Sleep would block shutdown
-			// for up to the full backoff).
-			select {
-			case <-time.After(backoff):
-			case <-stop:
-				return
-			}
-			q.Enqueue(job.SourcePath, job.OutputPath, job.RelativePath, false)
-		} else {
-			log.Printf("job parked after max attempts: worker=%d file=%s attempts=%d",
-				id, job.SourcePath, job.Attempts)
-		}
+		failJob(id, q, paths, stop, job, finalOutputPath, result.FormatError(job.SourcePath))
 	}
+}
+
+// failJob applies an encode failure's outcome, shared by every
+// failure class (issue #58 adds a new one: a successful encode whose
+// publish failed): the sidecar records the reason and budget for the
+// restart restore (ADR 0002), the partial goes the way of every
+// failed partial — removed, because the retry encodes fresh and the
+// stale-partial cleanup at encode start is the next attempt's first
+// act — and the backoff-or-park scheduling runs, interruptible by
+// shutdown (a plain sleep would hold the process for up to 24h).
+// Called AFTER MarkFailed: job.Attempts is already the post-failure
+// budget, which is what the backoff math and the park check read.
+func failJob(id int, q *queue.Queue, paths *discovery.Paths, stop <-chan struct{}, job *queue.Job, finalOutputPath, reason string) {
+	writeSidecar(job, paths, finalOutputPath, reason)
+	if err := os.Remove(job.OutputPath); err != nil && !os.IsNotExist(err) {
+		log.Printf("failed to remove partial processing file: %v", err)
+	}
+	if !q.IsParked(job.SourcePath) {
+		backoff := time.Duration(1<<(job.Attempts)) * time.Minute
+		if backoff > 24*time.Hour {
+			backoff = 24 * time.Hour
+		}
+		log.Printf("scheduling retry: worker=%d file=%s in=%v", id, job.SourcePath, backoff)
+		select {
+		case <-time.After(backoff):
+		case <-stop:
+			return
+		}
+		q.Enqueue(job.SourcePath, job.OutputPath, job.RelativePath, false)
+	} else {
+		log.Printf("job parked after max attempts: worker=%d file=%s attempts=%d",
+			id, job.SourcePath, job.Attempts)
+	}
+}
+
+// publish lands a finished encode at its final output path,
+// atomically as consumers can observe (issue #58): a same-filesystem
+// rename when staging and final share a device — and, when the work
+// root is its own mount, a copy by content to a temporary ON THE
+// DESTINATION filesystem followed by a rename within it, which is
+// atomic because it never crosses a device. rename(2) returns EXDEV
+// across mounts; the ADR 0011 migration already knew this and
+// copies state for exactly that reason — the publish path kept its
+// same-filesystem rename, so every separate-mount work root
+// stranded its finished encodes in .processing (the operator's
+// production report: hours of encode per file, re-burned at every
+// restart, because the journal was still vouching outputs that
+// never landed).
+func publish(staging, final string) error {
+	if err := os.MkdirAll(filepath.Dir(final), 0o775); err != nil {
+		return err
+	}
+	if err := os.Rename(staging, final); !isCrossDevice(err) {
+		return err
+	}
+	return publishCrossDevice(staging, final)
+}
+
+// publishCrossDevice moves staging to final across a filesystem
+// boundary: copy by content beside the final path, then rename
+// within the destination filesystem — the completion rename never
+// crosses a device, so consumers still never see a partial file
+// (the atomic-publish contract, ADR 0001's glossary).
+func publishCrossDevice(staging, final string) error {
+	tmp := final + ".publishing"
+	if err := copyFile(staging, tmp); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, final); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Remove(staging)
+}
+
+// copyFile copies src to dst with src's mode — the umask-002
+// group-write contract rides on the source's permissions, and the
+// copy restores them explicitly: creation modes are umask-masked,
+// and a caller whose umask differs from the watcher's own 002
+// would otherwise land the output with the wrong group bits.
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode())
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	return os.Chmod(dst, info.Mode())
+}
+
+// isCrossDevice reports whether err is rename(2)'s EXDEV — the move
+// crossed a filesystem boundary. Every other error (including nil)
+// is not: publish returns it unchanged, because a same-device
+// rename failure means something else is wrong and the fallback
+// would only mask it.
+func isCrossDevice(err error) bool {
+	var linkErr *os.LinkError
+	return errors.As(err, &linkErr) && errors.Is(err, syscall.EXDEV)
 }
