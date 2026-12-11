@@ -6,6 +6,76 @@ previous tag. Sections are generated — never hand-edited; if a
 section is wrong, the fix belongs in the generator or the commits,
 not in this file.
 
+## v1.4.1 — 2026-12-11
+
+Build: `2026-12-11-cross-device-publish`
+
+### Documentation
+
+- **docs: changelog for v1.4.0**
+
+
+### Internal
+
+- **publish: cross-device atomic publish, and publish failures stop lying (issue #58)**
+  The operator's production soak caught it: with WORK_DIR on its own
+  mount, every finished encode failed to move — "rename
+  /work/.processing/TV Shows/... /output/TV Shows/...: invalid
+  cross-device link" — hours of encode per file left stranded in
+  .processing, and "We didn't see this in test because both
+  directories were on the same linux filesystem." The ADR 0011
+  migration already knew and recorded the fact — it copies state
+  "deliberately not a rename, because the work root may be its own
+  mount and rename(2) does not cross filesystems" — but the publish
+  path kept its same-filesystem rename, so the one move that carries
+  the actual media was the one place the principle never reached.
+
+  Two defects, one fix:
+
+  1. The atomic publish survives cross-device: rename when staging
+     and final share a filesystem; on EXDEV, copy by content to a
+     temporary BESIDE the final path, then rename within the
+     destination's filesystem — atomic because the landing rename
+     never crosses a device. The copy restores the source's mode
+     explicitly, because creation modes are umask-masked and the
+     umask-002 group-write contract must not depend on the caller's
+     umask. This class cannot fire in a single-filesystem CI — the
+     operator's soak is that path's gate, the same limitation the
+     ADR 0011 migration carries — so the fallback is pinned at the
+     piece level: isCrossDevice classifies EXDEV and nothing else
+     (a same-device rename failure returns unchanged, not masked by
+     a pointless copy), publishCrossDevice lands content, mode, and
+     no leftover temp, publish creates the destination tree.
+
+  2. Publish failures stop lying. The old path logged the failed
+     move and journaled the completion anyway: the journal vouched
+     outputs that never landed, the skip oracle — which requires the
+     output to exist — stayed blind to them, and every restart
+     re-encoded the batch from scratch, burning hours per file, the
+     loop invisible behind a success-shaped "encode complete" line.
+     Now a publish failure is an encode failure in every way that
+     matters: no journal entry, attempts burn toward Parked, the
+     sidecar records "publish failed: ..." for the restart restore,
+     the partial goes the way of every failed partial. The failure
+     outcome is shared by every class via failJob — extracted from
+     the default branch so the new publish-failure class gets the
+     same backoff, park, and shutdown-interruptible retry semantics
+     encodes always had.
+
+  The honesty fix is pinned end-to-end through runJob: a final path
+  that exists as a directory makes the landing rename fail while
+  the sidecar's own path stays writable — the job parks, the
+  sidecar carries attempts=1 and the publish reason, the partial is
+  gone, and the journal holds nothing for the output that never
+  landed.
+
+  README's publish step names the mechanism honestly (same-device
+  rename, or copy-then-rename within the destination's filesystem).
+
+  buildVersion bumps to 2026-12-11-cross-device-publish so the soak
+  identifies the build.
+
+  Gate: go vet + go test -race (190 tests) + all five smokes green.
 ## v1.4.0 — 2026-12-11
 
 Build: `2026-12-10-path-surface`
