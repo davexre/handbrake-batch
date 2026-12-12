@@ -152,8 +152,9 @@ echo "$PAGE" | grep -q "clear the filter to reorder" \
   || { echo "FAIL: the filter-blocked reorder honesty is missing (issue #56)"; exit 1; }
 echo "$PAGE" | grep -q "max-height" && echo "$PAGE" | grep -q "position: sticky" \
   || { echo "FAIL: the section panes are missing (issue #55)"; exit 1; }
-echo "$PAGE" | grep -q "\.sbar" && echo "$PAGE" | grep -q "function syncBars()" \
-  || { echo "FAIL: the drawn scrollbars are missing (issue #55 soak feedback)"; exit 1; }
+if echo "$PAGE" | grep -q "sbar"; then
+  echo "FAIL: drawn-scrollbar remnants survived the native fallback (issue #55 round 3)"; exit 1
+fi
 echo "$PAGE" | grep -q "const matches = (p) => !filterText || base(p).toLowerCase().includes(filterText);" \
   || { echo "FAIL: the title-only matcher changed shape (issue #56 soak feedback)"; exit 1; }
 echo "$PAGE" | grep -q "if (lastHistory) renderHistory(lastHistory);" \

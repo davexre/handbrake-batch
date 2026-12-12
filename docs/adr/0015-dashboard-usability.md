@@ -57,3 +57,27 @@ the page instead of scrolling within itself.
   and scrolling gate is the operator's soak.
 - Ledger row 15 opened. buildVersion bumps so the soak identifies
   the build.
+
+## The soak's scrollbar lesson (2026-12-12, three rounds)
+
+The operator's first ask — always-visible scrollbars — turned out
+to have no portable answer, and the soak proved it round by round:
+
+1. Custom `::-webkit-scrollbar` styling (the classic recipe) failed
+   on the operator's actual browser, Brave: modern Chromium ignores
+   the pseudo-elements whenever its overlay/fluent scrollbar mode
+   is active — macOS's default — the announced phase-out of the
+   old trick. Firefox never honored them at all.
+2. The page then drew its own bar — browser-independent by
+   construction — but its handle was glued to the scrolling
+   content: absolutely-positioned children of a scroll container
+   ride along with it, so the "handle" traveled up with the list.
+   The correct fix is restructuring every section into a wrapper +
+   scroller + bar — real surgery.
+3. **The operator's call, and the record:** the affordance is not
+   worth that surgery. The panes keep native scrolling and the
+   platform's own bars — overlay until scrolled on macOS, classic
+   where the OS shows them — and the drawn-bar code is gone. The
+   lesson for the next cold start: fighting the platform's
+   scrollbar rendering was attempted twice, failed twice, and the
+   operator accepted the native behavior deliberately.
