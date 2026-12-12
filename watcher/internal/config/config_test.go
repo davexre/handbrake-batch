@@ -354,6 +354,7 @@ func TestShippedExampleIsCopySafe(t *testing.T) {
   "HISTORY_MAX_ENTRIES": 10000,
   "SKIP_EXISTING_ON_START": 0,
   "DEBUG_LOGGING": 0,
+  "JOURNAL_VOUCH": 1,
   "OUTPUT_MAPPINGS": []
 }`
 	var want map[string]any
@@ -405,4 +406,58 @@ func TestDeprecatedEnvListsPathKnobs(t *testing.T) {
 			t.Errorf("DeprecatedEnv missing %s: %v", want, cfg.DeprecatedEnv)
 		}
 	}
+}
+
+// JOURNAL_VOUCH (ADR 0016): a journal entry matching the source's
+// fingerprint vouches completion even when the encoded file has
+// moved on. Defaults ON — the deployments that need it shouldn't
+// have to set anything — and only explicit falsy values disarm it.
+// config.json-only: new knobs get no deprecated env form.
+func TestJournalVouchConfigSurface(t *testing.T) {
+	t.Setenv("INPUT_DIR", t.TempDir())
+	t.Setenv("OUTPUT_DIR", t.TempDir())
+	t.Setenv("CONFIG_DIR", t.TempDir())
+	dir, _ := os.LookupEnv("CONFIG_DIR")
+
+	t.Run("default on", func(t *testing.T) {
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if !cfg.JournalVouch {
+			t.Error("the journal vouch must default on (ADR 0016)")
+		}
+	})
+
+	t.Run("json disarms it, falsy values only", func(t *testing.T) {
+		// "off" needs quotes (a bare word is not JSON); 0 and false
+		// are bare JSON values.
+		for _, val := range []string{"0", "false", `"off"`} {
+			if err := os.WriteFile(filepath.Join(dir, "config.json"),
+				[]byte(`{"JOURNAL_VOUCH": `+val+`}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load(%s): %v", val, err)
+			}
+			if cfg.JournalVouch {
+				t.Errorf("JOURNAL_VOUCH=%s did not disarm the vouch", val)
+			}
+		}
+	})
+
+	t.Run("a truthy json value keeps it armed", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(dir, "config.json"),
+			[]byte(`{"JOURNAL_VOUCH": 1}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if !cfg.JournalVouch {
+			t.Error("JOURNAL_VOUCH=1 must keep the vouch armed")
+		}
+	})
 }

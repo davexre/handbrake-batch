@@ -78,6 +78,14 @@ type Config struct {
 	// startup that first sees a different value migrates the legacy
 	// state files into it.
 	WorkDir string
+	// JournalVouch (ADR 0016): a journal entry matching the source's
+	// fingerprint vouches completion even when the encoded file has
+	// moved on from its published path — the operator's tooling
+	// moves finished encodes away, and the output-gated skip rule
+	// re-encoded them blindly. Default on; config.json-only (new
+	// knobs get no deprecated env form — the v2.0 event removes
+	// those, and OUTPUT_MAPPINGS set the config.json-only precedent).
+	JournalVouch bool
 	// DeprecatedEnv lists the config.json keys whose env forms are
 	// set in this deployment (ADR 0013). The env forms still work
 	// in v1.3.0 — each entry is logged at startup naming its
@@ -221,6 +229,7 @@ func LoadFrom(configDirOverride string) (*Config, error) {
 		APIPort:             envInt("API_PORT", 8080),
 		SkipExistingOnStart: envBool("SKIP_EXISTING_ON_START"),
 		DebugLogging:        envBool("DEBUG_LOGGING"),
+		JournalVouch:        true,
 		WorkDir:             envOrDefault("WORK_DIR"),
 	}
 	// The -config-dir flag (ADR 0014) beats the env form and the
@@ -360,6 +369,17 @@ func jsonKeys() []flatOverride {
 		{"DEBUG_LOGGING", func(c *Config, v string) error {
 			c.DebugLogging = strings.ToLower(strings.TrimSpace(v)) == "1" ||
 				strings.ToLower(strings.TrimSpace(v)) == "true"
+			return nil
+		}},
+		{"JOURNAL_VOUCH", func(c *Config, v string) error {
+			// Truthy parse, deliberately: the knob defaults ON, so
+			// only explicit falsy values (0, false, off) disarm it.
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "0", "false", "no", "off":
+				c.JournalVouch = false
+			default:
+				c.JournalVouch = true
+			}
 			return nil
 		}},
 		{"HISTORY_MAX_ENTRIES", func(c *Config, v string) error {
