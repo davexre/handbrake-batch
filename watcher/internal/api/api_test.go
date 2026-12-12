@@ -1007,14 +1007,12 @@ func TestDashboardPageUsabilitySurface(t *testing.T) {
 	if !strings.Contains(s, "max-height") || !strings.Contains(s, "position: sticky") {
 		t.Error("the page lost its section panes — a long list would stretch the page instead of scrolling (issue #55)")
 	}
-	// And the panes must LOOK scrollable: overlay scrollbars hide
-	// until scrolled, and Firefox ignores webkit styling outright,
-	// so the page DRAWS its bars — native hidden everywhere, the
-	// themed .sbar shown exactly when a section overflows.
-	if !strings.Contains(s, ".sbar") || !strings.Contains(s, "function syncBars()") {
-		t.Error("the page lost its drawn scrollbars — the panes would not look scrollable (issue #55 soak feedback)")
-	}
-	if !strings.Contains(s, "scrollbar-width: none") || !strings.Contains(s, "main > section::-webkit-scrollbar { display: none; }") {
-		t.Error("the page re-shows native scrollbars — half the browsers would still hide them until scroll; the drawn bar is the one source of truth (issue #55)")
+	// Native scrollbars, accepted (issue #55 soak feedback, round 3):
+	// the panes scroll with the platform's own bars — overlay on
+	// macOS until scrolled, classic where the OS shows them. The
+	// drawn-bar experiment is recorded in the commits; what stays
+	// pinned is the pane itself.
+	if strings.Contains(s, "sbar") {
+		t.Error("drawn-scrollbar remnants survived the native fallback (issue #55 round 3)")
 	}
 }

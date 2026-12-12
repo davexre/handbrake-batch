@@ -44,31 +44,8 @@
      so context never scrolls away — and needs the opaque page
      background, because the rows scroll under it. */
   main > section {
-    max-height: 340px; overflow-y: auto; position: relative;
-    scrollbar-width: none; /* Firefox: no native bar anywhere — the page draws its own */
+    max-height: 340px; overflow-y: auto; scrollbar-gutter: stable;
   }
-  main > section::-webkit-scrollbar { display: none; } /* Chrome/Safari: same */
-
-  /* The drawn scrollbar (issue #55 soak feedback, round 2): no CSS
-     can force native scrollbars visible in every browser — macOS
-     overlay bars follow the OS preference, and Firefox ignores
-     ::-webkit-scrollbar styling outright, so the operator's
-     browser showed nothing until the first scroll. The page
-     therefore draws its own: identical in every browser, visible
-     the moment a section overflows, hidden when the content fits.
-     Wheel, trackpad, and keyboard scrolling stay native; the drawn
-     bar adds a pointer-drag surface and, above all, the visible
-     affordance. */
-  .sbar {
-    position: absolute; top: 2px; right: 0; bottom: 2px; width: 10px;
-    display: none; cursor: default;
-  }
-  .sbar.on { display: block; }
-  .sbar i {
-    position: absolute; right: 2px; width: 6px; min-height: 24px;
-    border-radius: 3px; background: var(--line);
-  }
-  .sbar:hover i, .sbar.drag i { background: var(--accent); }
   main > section > h2 {
     position: sticky; top: 0; z-index: 1;
     background: var(--bg); padding-top: 2px;
@@ -375,8 +352,6 @@ function render(f) {
     </div></li>`).join("")
     : '<li class="empty">no startup skips</li>');
   setSectionVisible("startup-skipped", skipList.length > 0);
-  // Content heights changed with this frame: re-sync the drawn bars.
-  syncBars();
 }
 
 // The completions table renders from the last /api/history
@@ -398,7 +373,6 @@ function renderHistory(h) {
         <td><button data-cmd="reencode" data-path="${esc(e.output_path)}">Re-encode</button></td>
       </tr>`).join("") : '<tr><td colspan="4" class="empty">no completions yet</td></tr>');
   setSectionVisible("history", histList.length > 0);
-  syncBars();
 }
 
 async function loadHistory() {
@@ -413,58 +387,6 @@ async function loadHistory() {
 // reconnects by itself, so an idle tab just resumes.
 const es = new EventSource("/api/progress");
 es.onmessage = (ev) => { try { render(JSON.parse(ev.data)); } catch (e) {} };
-
-// The drawn scrollbars (issue #55 soak feedback, round 2): one bar
-// per section, shown exactly when the section overflows. Content
-// height changes with every frame and every filter keystroke, so
-// the thumbs re-sync after each render pass and on every scroll.
-const panes = Array.from(document.querySelectorAll("main > section"));
-for (const pane of panes) {
-  const bar = document.createElement("div");
-  bar.className = "sbar";
-  bar.innerHTML = "<i></i>";
-  pane.appendChild(bar);
-  pane.addEventListener("scroll", () => syncBar(pane), { passive: true });
-}
-function syncBar(pane) {
-  const bar = pane.querySelector(".sbar");
-  const thumb = bar.firstChild;
-  const overflows = pane.scrollHeight > pane.clientHeight + 1;
-  bar.classList.toggle("on", overflows);
-  if (!overflows) return;
-  const maxScroll = pane.scrollHeight - pane.clientHeight;
-  const h = Math.max(24, pane.clientHeight * pane.clientHeight / pane.scrollHeight);
-  const maxTop = pane.clientHeight - h;
-  thumb.style.height = h + "px";
-  thumb.style.top = (maxScroll > 0 ? Math.min(maxTop, (pane.scrollTop / maxScroll) * maxTop) : 0) + "px";
-}
-function syncBars() { for (const pane of panes) syncBar(pane); }
-
-// Dragging the drawn bar scrolls its section — same math, reversed.
-// The press-aware rendering never interferes: setHTML touches only
-// the list containers, and a deferred frame during the drag simply
-// lands on release.
-document.addEventListener("pointerdown", (ev) => {
-  const bar = ev.target.closest(".sbar");
-  if (!bar) return;
-  const pane = bar.closest("section");
-  const thumb = bar.firstChild;
-  const startTop = parseFloat(thumb.style.top || "0");
-  const maxTop = pane.clientHeight - thumb.offsetHeight;
-  bar.classList.add("drag");
-  const move = (e) => {
-    const y = Math.max(0, Math.min(maxTop, startTop + e.clientY - ev.clientY));
-    thumb.style.top = y + "px";
-    pane.scrollTop = maxTop > 0 ? (y / maxTop) * (pane.scrollHeight - pane.clientHeight) : 0;
-  };
-  const up = () => {
-    bar.classList.remove("drag");
-    document.removeEventListener("pointermove", move);
-    document.removeEventListener("pointerup", up);
-  };
-  document.addEventListener("pointermove", move);
-  document.addEventListener("pointerup", up);
-});
 
 loadHistory();
 setInterval(loadHistory, 30000);
