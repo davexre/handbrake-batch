@@ -17,7 +17,7 @@ HandBrake's automatic subtitle scan that burns forced subtitles for detected for
 _Avoid_: FAS, scan
 
 **Skip**:
-A discovered file whose final output exists and whose journal entry shows the source unchanged since it was encoded; counted as processed but not re-encoded.
+A discovered file whose source size+mtime match its witnessed journal entry — counted as processed and not re-encoded, whether or not the encoded file still sits at its published path (ADR 0016; `JOURNAL_VOUCH: 0` restores the output-must-exist rule).
 _Avoid_: completed, done (those imply success, not just existence)
 
 **Sidecar**:
@@ -103,6 +103,10 @@ _Avoid_: history, log
 **Witnessed completion**:
 A journal entry written after this watcher completed the encode itself.
 _Avoid_: confirmed, done
+
+**Moved completion**:
+A journal-vouched completion whose encoded file has left its published path — moved away by the operator's tooling (ADR 0016). Treated as complete: never re-encoded on discovery, still listed in Recent completions; the deliberate re-do paths are the Re-encode command or a source change.
+_Avoid_: deleted output (nothing was deleted), orphan, lost file
 
 **Inferred completion**:
 A journal entry written because the output exists but this watcher never encoded it; becomes a witnessed completion on its next encode.

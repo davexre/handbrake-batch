@@ -14,14 +14,19 @@ optional GPU (VAAPI via `/dev/dri`) with a build arg.
 2. **Stability gate** — A file is only enqueued once its size and mtime are
    unchanged for `STABILITY_SECONDS` (default 60s), so in-progress copies are
    never picked up mid-write.
-3. **Skip check** — A discovered file whose final output exists *and* whose
-   source size+mtime match its entry in the completion journal
-   (`/output/.history.jsonl`) is counted as processed and skipped — including
-   across restarts. A source that no longer matches its journal entry (e.g. a
-   Sonarr quality upgrade, even one that landed while the watcher was down) is
-   re-encoded with a fresh attempt budget. Outputs that predate the journal
-   get an *inferred completion* entry: skipped once, upgraded to a *witnessed
-   completion* on their next encode.
+3. **Skip check** — The journal is consulted first (ADR 0016): a discovered file
+   whose source size+mtime match its *witnessed* entry in the completion
+   journal is counted as processed and skipped — including across restarts,
+   **and even when the encoded file has moved on from its published path**
+   (the default; `JOURNAL_VOUCH: 0` restores the old output-must-exist rule).
+   A source that no longer matches its journal entry (e.g. a Sonarr quality
+   upgrade, even one that landed while the watcher was down) is re-encoded
+   with a fresh attempt budget — stale failure records cleared. Outputs that
+   predate the journal get an *inferred completion* entry: skipped once,
+   upgraded to a *witnessed completion* on their next encode. Moved files
+   stay in the *Recent completions* list — it is journal-driven — and the
+   deliberate re-do paths are unchanged: the Re-encode command, or a source
+   change.
 4. **Transcode** — Each file is probed with ffprobe and a Selection policy
    picks its audio and subtitle tracks (English audio preferred, forced
    subtitles burned, Foreign Audio Scan fallback); HandBrakeCLI then encodes
@@ -368,6 +373,7 @@ Since v1.3.0 (ADR 0013), refined by v1.4.0 (ADR 0014), the surfaces split by
 | `HISTORY_MAX_ENTRIES` | `10000` | Completion journal cap; oldest pruned first |
 | `SKIP_EXISTING_ON_START` | `0` | `1` = at this startup (if the census hasn't run yet), files already in the input tree are durably recorded as skipped instead of processed; only files that arrive or change afterwards are handled (ADR 0009) |
 | `DEBUG_LOGGING` | `0` | `1` = the poller's verbose logging — a documented key at last (ADR 0013): until now the env var was read by the poller directly, outside every documented surface |
+| `JOURNAL_VOUCH` | `1` | ADR 0016: a journal entry matching the source's fingerprint vouches completion **even when the encoded file has moved on** from its published path — the default, for deployments whose tooling relocates finished encodes. `0` restores the output-must-exist rule (deleting an output then forces a re-encode). config.json-only, no env form |
 | `OUTPUT_MAPPINGS` | *(unset)* | The ordered rule list rewriting input-relative paths into the output tree (ADR 0010) — a list, so **config.json-only**, no env form |
 
 ## Sonarr quality upgrades
