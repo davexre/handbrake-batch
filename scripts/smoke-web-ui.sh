@@ -140,6 +140,22 @@ wait_for 'curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:$API/api/queu
 
 curl -s "http://127.0.0.1:$API/" | grep -q "handbrake-batch" \
   || { echo "FAIL: dashboard page missing"; exit 1; }
+# The v1.5.0 usability surface (ADR 0015), pinned structurally at
+# process level: completions above startup skips (#57), the header
+# filter with its reorder honesty (#56), and the section panes
+# (#55). Behavior itself is the operator's soak — curl cannot
+# exercise JS, the #26/#27 lesson.
+PAGE="$(curl -s "http://127.0.0.1:$API/")"
+echo "$PAGE" | grep -q 'id="filter"' \
+  || { echo "FAIL: the header filter input is missing (issue #56)"; exit 1; }
+echo "$PAGE" | grep -q "clear the filter to reorder" \
+  || { echo "FAIL: the filter-blocked reorder honesty is missing (issue #56)"; exit 1; }
+echo "$PAGE" | grep -q "max-height" && echo "$PAGE" | grep -q "position: sticky" \
+  || { echo "FAIL: the section panes are missing (issue #55)"; exit 1; }
+PAGE_COMPLETIONS="$(printf '%s\n' "$PAGE" | grep -n "Recent completions" | cut -d: -f1)"
+PAGE_SKIPPED="$(printf '%s\n' "$PAGE" | grep -n "Skipped at startup" | cut -d: -f1)"
+[ -n "$PAGE_COMPLETIONS" ] && [ -n "$PAGE_SKIPPED" ] && [ "$PAGE_COMPLETIONS" -lt "$PAGE_SKIPPED" ] \
+  || { echo "FAIL: the completions table must come above the startup skips (issue #57)"; exit 1; }
 frame | grep -q '"paused":false' \
   || { echo "FAIL: fresh frame not unpaused"; exit 1; }
 # --max-time makes curl exit 28 after the window even on success, which

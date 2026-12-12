@@ -951,3 +951,45 @@ func TestHoldAndRearmThroughWorkRoot(t *testing.T) {
 		t.Errorf("re-arm left the held sidecar at the work root: %v", err)
 	}
 }
+
+// The v1.5.0 usability surface, pinned structurally (ADR 0015): the
+// completions table above the startup skips (issue #57), one header
+// filter over every section (issue #56), and every section an
+// independently scrolling pane with a sticky heading (issue #55).
+// Structure pins only — the #26/#27 lesson stands: curl and served
+// HTML cannot prove behavior; the real filtering and scrolling gate
+// is the operator's soak.
+func TestDashboardPageUsabilitySurface(t *testing.T) {
+	ts, _, _, _, _, _, _, _ := newServer(t)
+	resp, err := http.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	defer resp.Body.Close()
+	page, _ := io.ReadAll(resp.Body)
+	s := string(page)
+
+	// Issue #57: completions are the live signal; startup skips are
+	// steady-state noise — the table comes first.
+	completions := strings.Index(s, "Recent completions")
+	skipped := strings.Index(s, "Skipped at startup")
+	if completions < 0 || skipped < 0 || completions > skipped {
+		t.Errorf("section order: completions at %d, startup skips at %d — want the table above the blue list", completions, skipped)
+	}
+
+	// Issue #56: one header filter, client-side, base-name matching.
+	if !strings.Contains(s, `id="filter"`) || !strings.Contains(s, `placeholder="filter by title…"`) {
+		t.Error("the page lost its header filter input (issue #56)")
+	}
+	// And its honesty rule: reorder buttons disable while a filter
+	// hides the true neighbors.
+	if !strings.Contains(s, "clear the filter to reorder") {
+		t.Error("the page lost the filter-blocked reorder title — order moves on a filtered list would lie about neighbors (issue #56)")
+	}
+
+	// Issue #55: every section a bounded scroll pane, headings
+	// sticky inside their own scroll box.
+	if !strings.Contains(s, "max-height") || !strings.Contains(s, "position: sticky") {
+		t.Error("the page lost its section panes — a long list would stretch the page instead of scrolling (issue #55)")
+	}
+}
