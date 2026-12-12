@@ -1008,10 +1008,13 @@ func TestDashboardPageUsabilitySurface(t *testing.T) {
 		t.Error("the page lost its section panes — a long list would stretch the page instead of scrolling (issue #55)")
 	}
 	// And the panes must LOOK scrollable: overlay scrollbars hide
-	// until scrolled, so a bounded pane read as a truncated list —
-	// the soak feedback that landed the always-visible custom
-	// scrollbars.
-	if !strings.Contains(s, "::-webkit-scrollbar") || !strings.Contains(s, "scrollbar-color") {
-		t.Error("the page lost its always-visible scrollbar styling — the panes would not look scrollable (issue #55 soak feedback)")
+	// until scrolled, and Firefox ignores webkit styling outright,
+	// so the page DRAWS its bars — native hidden everywhere, the
+	// themed .sbar shown exactly when a section overflows.
+	if !strings.Contains(s, ".sbar") || !strings.Contains(s, "function syncBars()") {
+		t.Error("the page lost its drawn scrollbars — the panes would not look scrollable (issue #55 soak feedback)")
+	}
+	if !strings.Contains(s, "scrollbar-width: none") || !strings.Contains(s, "main > section::-webkit-scrollbar { display: none; }") {
+		t.Error("the page re-shows native scrollbars — half the browsers would still hide them until scroll; the drawn bar is the one source of truth (issue #55)")
 	}
 }
