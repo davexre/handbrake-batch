@@ -152,6 +152,12 @@ echo "$PAGE" | grep -q "clear the filter to reorder" \
   || { echo "FAIL: the filter-blocked reorder honesty is missing (issue #56)"; exit 1; }
 echo "$PAGE" | grep -q "max-height" && echo "$PAGE" | grep -q "position: sticky" \
   || { echo "FAIL: the section panes are missing (issue #55)"; exit 1; }
+echo "$PAGE" | grep -q "::-webkit-scrollbar" \
+  || { echo "FAIL: the always-visible scrollbar styling is missing (issue #55 soak feedback)"; exit 1; }
+echo "$PAGE" | grep -q "const matches = (p) => !filterText || base(p).toLowerCase().includes(filterText);" \
+  || { echo "FAIL: the title-only matcher changed shape (issue #56 soak feedback)"; exit 1; }
+echo "$PAGE" | grep -q "if (lastHistory) renderHistory(lastHistory);" \
+  || { echo "FAIL: the filter would lag on the completions table (issue #56 soak feedback)"; exit 1; }
 PAGE_COMPLETIONS="$(printf '%s\n' "$PAGE" | grep -n "Recent completions" | cut -d: -f1)"
 PAGE_SKIPPED="$(printf '%s\n' "$PAGE" | grep -n "Skipped at startup" | cut -d: -f1)"
 [ -n "$PAGE_COMPLETIONS" ] && [ -n "$PAGE_SKIPPED" ] && [ "$PAGE_COMPLETIONS" -lt "$PAGE_SKIPPED" ] \

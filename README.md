@@ -224,8 +224,10 @@ every section scrolls independently with its heading pinned, a
 title filter in the header narrows all sections at once (zero-match
 sections hide while filtering; the counts stay true), and the
 Recent completions table sits above the startup skips — the live
-signal first. The filter narrows what is on screen; it does not
-search the journal beyond the recent completions shown.
+signal first. The filter matches titles only — never the
+completion date, duration, or attempt counts — and narrows what is
+on screen; it does not search the journal beyond the recent
+completions shown.
 
 ## Quick start
 

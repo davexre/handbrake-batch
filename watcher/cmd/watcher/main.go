@@ -51,7 +51,7 @@ var (
 // changes: the startup log line shows it, so `docker compose logs` always
 // reveals which code the container is actually running (the image is only
 // refreshed on an explicit `docker compose build` / `up --build`).
-const buildVersion = "2026-12-12-dashboard-usability"
+const buildVersion = "2026-12-12-dashboard-feedback"
 
 func main() {
 	flag.Parse()
