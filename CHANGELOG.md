@@ -6,6 +6,126 @@ previous tag. Sections are generated — never hand-edited; if a
 section is wrong, the fix belongs in the generator or the commits,
 not in this file.
 
+## v1.6.0 — 2026-12-12
+
+Build: `2026-12-12-journal-vouch`
+
+### Documentation
+
+- **docs: close out workstream 16 in the ledger**
+
+- **docs: ledger row 16 references PR #63**
+
+- **docs: README and GLOSSARY for the journal vouch (ADR 0016)**
+  The README's skip-check step states the rule's new order — the
+  journal is consulted first, a matching witnessed entry vouches
+  completion even when the encoded file has moved on — with the
+  knob's escape hatch named and the deliberate re-do paths
+  unchanged (Re-encode command, source change). The config table
+  gains JOURNAL_VOUCH, config.json-only like OUTPUT_MAPPINGS, with
+  the old-rule semantics spelled out for deployments that want
+  delete-to-re-encode back.
+
+  GLOSSARY: Skip loses its output-existence clause — the definition
+  is the journal vouch — and gains a new term, Moved completion
+  (avoid: deleted output, orphan, lost file), naming the state the
+  operator's tooling produces.
+
+
+### Internal
+
+- **journal vouch: a moved completion is complete, not work (issue #62)**
+  The operator's tooling moves finished encodes out of the output
+  tree after they publish. The skip oracle went blind — its rule
+  required the output file to exist before consulting the journal —
+  so a discovered source whose encoded file had moved on classified
+  as fresh work and re-encoded, hours per file, forever.
+
+  The operator answered the three open questions on 2026-12-12
+  (ADR 0016): a knob, defaulting on; the journal rule, nothing new;
+  the same skipped counter with a distinct log line.
+
+  The oracle consults the journal FIRST: a witnessed entry whose
+  fingerprint matches the source vouches completion regardless of
+  the output's presence — "skip: journaled complete, the encoded
+  file has moved on" when the file is gone, today's line when it
+  is not. No journal entry and no output stays fresh, exactly as
+  today; the inferred-completion bootstrap remains gated on the
+  output's existence (nothing to infer without the file); a
+  fingerprint mismatch re-arms fresh — which also fixes a latent
+  wart the journal-first order exposed: the old flow never
+  consulted the journal without the output, so a changed source
+  with a moved-away output fell through to the failure-restore
+  branch and replayed the OLD source's attempt budget against the
+  NEW file, stale sidecar and all. ADR 0016 records the wart.
+
+  JOURNAL_VOUCH (config.json-only, default on; only explicit falsy
+  values disarm it) is the escape hatch to the pre-v2 semantics —
+  deleting an output then forces a re-encode again. New knobs get
+  no deprecated env form: the v2.0 event removes those, and
+  OUTPUT_MAPPINGS set the config.json-only precedent. The planner's
+  zero value is deliberately the old rule, so every test written
+  against it stays pinned; main bridges the config default.
+
+  Pinned at every layer: the planner table (vouch on + moved →
+  skip, counted; vouch off + moved → the old re-encode; vouch on +
+  changed-source + moved output → fresh budget, stale sidecar
+  cleared), the config surface (default on, falsy-only disarm,
+  truthy keeps), the copy-safe example ships the knob at its
+  default, and the durable-state smoke gains run 5 — encode, move
+  the output away, restart: the moved-on line fires, zero new
+  invocations, the journal (the Recent completions list's own
+  source) still carries the entry.
+
+  buildVersion bumps to 2026-12-12-journal-vouch so the soak
+  identifies the build.
+
+  Gate: go vet + go test -race (199 tests) + all five smokes green.
+
+- **ADR 0016: moved completions — the journal vouches without the output**
+  Issue #62: the operator's tooling moves finished encodes out of the
+  output tree, and the skip oracle went blind — its rule required
+  the output file to exist before consulting the journal, so a
+  discovered source whose encoded file had moved on classified as
+  fresh work and re-encoded.
+
+  The operator answered the three open questions on 2026-12-12:
+
+  - Opt-in, defaulting on: a config.json knob arms the rule, default
+    on — the deployments that need it shouldn't have to set anything;
+    the knob is the escape hatch for the old delete-to-re-encode
+    semantics.
+  - The journal rule, nothing new: the journal already is the
+    completion store, and the Recent completions list is
+    journal-driven, so moved files already show there. The change is
+    the oracle's derivation order — a journal entry matching the
+    source's fingerprint vouches completion regardless of the output
+    file's presence. The issue's sketched alternatives (a small
+    database, post-processing sidecars) would duplicate ADR 0002's
+    machinery.
+  - Same skipped counter, a distinct "the encoded file has moved on"
+    log line, completions list as today.
+
+  The rule's mismatch branch also fixes a latent wart: the old flow
+  never consulted the journal without the output, so a changed
+  source with a moved-away output replayed the OLD source's attempt
+  budget against the NEW file — the journal-first order clears stale
+  failure records and re-arms fresh, like every other changed-source
+  path.
+
+  JOURNAL_VOUCH is config.json-only with no env form — the v2.0 event
+  removes those, and OUTPUT_MAPPINGS already set the
+  config.json-only precedent for new surface.
+
+  Versioning, at release time and eyes open: the knob defaults on,
+  which is a changed default — ADR 0012's definition of breaking.
+  The call leans major, and a v2.0.0 cut wants #50's env removals
+  bundled, because the deprecation warnings already promise them "in
+  v2.0." The operator picks the number at the cut; this ADR names
+  the considerations.
+
+  Ledger row 16 opened; the behavior lands as the next commits on
+  this branch.
 ## v1.5.0 — 2026-12-12
 
 Build: `2026-12-12-native-scrollbars`
