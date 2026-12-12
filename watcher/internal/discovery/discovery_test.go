@@ -676,3 +676,83 @@ func TestCensusMarksAtWorkRoot(t *testing.T) {
 		t.Errorf("the census wrote next to the output despite the work root: %v", err)
 	}
 }
+
+// ADR 0016's rule table: a journal entry matching the source's
+// fingerprint vouches completion even when the encoded file has
+// moved on from its published path. The vouch knob (default on in
+// config; the planner's zero value is the pre-v2 rule) is the
+// escape hatch.
+func TestJournalVouchesWithoutOutput(t *testing.T) {
+	newMovedFixture := func(t *testing.T, vouch bool) (*Planner, *queue.Queue, string) {
+		t.Helper()
+		f := newFixture(t)
+		// A witnessed completion for the source's current fingerprint,
+		// and the encoded file GONE — moved away by the operator's
+		// tooling, exactly issue #62's scenario.
+		f.enqueueCurrentCompletion(t)
+		if err := os.Remove(f.final); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if vouch {
+			f.p.SetJournalVouch(true)
+		}
+		return f.p, f.q, f.source
+	}
+
+	t.Run("vouch on: the moved file is complete, not work", func(t *testing.T) {
+		p, q, source := newMovedFixture(t, true)
+		p.OnStable(source)
+		if job := q.Dequeue(); job != nil {
+			t.Fatalf("a journaled complete source whose file moved on re-enqueued: %+v", job)
+		}
+		if got := p.SkipCount(); got != 1 {
+			t.Errorf("SkipCount = %d, want 1 — a moved completion is an oracle skip", got)
+		}
+		// Repeated reports stay skipped, like every oracle decision.
+		p.OnStable(source)
+		if job := q.Dequeue(); job != nil {
+			t.Fatalf("repeat report re-enqueued a moved completion: %+v", job)
+		}
+	})
+
+	t.Run("vouch off: the output must exist to skip (the pre-v2 rule)", func(t *testing.T) {
+		p, q, source := newMovedFixture(t, false)
+		p.OnStable(source)
+		job := q.Dequeue()
+		if job == nil {
+			t.Fatal("the old rule re-encodes when the output is gone — nothing enqueued")
+		}
+		if got := p.SkipCount(); got != 0 {
+			t.Errorf("SkipCount = %d, want 0 — no vouch, no skip", got)
+		}
+	})
+
+	t.Run("vouch on: a changed source with a moved output re-arms fresh", func(t *testing.T) {
+		// The latent wart ADR 0016 records: the old flow replayed the
+		// OLD source's attempt budget against the NEW file, because
+		// it never consulted the journal without the output.
+		f := newFixture(t)
+		f.enqueueCurrentCompletion(t)
+		if err := os.Remove(f.final); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		// A stale failure record from the old source, and the Sonarr
+		// upgrade that lands while the watcher is down.
+		f.plantSidecar(t, 2)
+		f.writeSource(t, "upgraded-rip-newer-and-longer", newMTime)
+		f.p.SetJournalVouch(true)
+
+		f.p.OnStable(f.source)
+
+		job := f.q.Dequeue()
+		if job == nil {
+			t.Fatal("the changed source did not re-enqueue")
+		}
+		if job.Attempts != 0 {
+			t.Errorf("Attempts = %d, want a fresh budget — the old source's budget must not replay", job.Attempts)
+		}
+		if _, err := os.Stat(f.sidecar); !os.IsNotExist(err) {
+			t.Errorf("the stale failure record survived the re-arm: %v", err)
+		}
+	})
+}

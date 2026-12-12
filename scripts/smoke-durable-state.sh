@@ -134,4 +134,23 @@ ENTRIES=$(wc -l < "$J" | tr -d ' ')
 [ "$ENTRIES" -eq 2 ] || { echo "FAIL: journal has $ENTRIES entries, want 2"; exit 1; }
 grep -q '"witnessed": *true' "$J" || { echo "FAIL: no witnessed entry"; exit 1; }
 
-echo "SMOKE OK: encode=$COUNT1 restart-skip=$COUNT1 upgrade-reencode=$COUNT3 stable-skip=$COUNT4"
+# The operator's tooling moves finished encodes out of the output
+# tree (issue #62, ADR 0016): the encoded file leaves its published
+# path, and the journal — not the file — vouches completion.
+echo "== run 5: the encoded file moves on =="
+rm -f "$OUT/movie.m4v"
+run_watcher "$TMP/run5.log"
+sleep 4
+COUNT5=$(invocations)
+kill -TERM $WPID; wait $WPID 2>/dev/null || true
+if [ "$COUNT5" != "$COUNT4" ]; then
+  echo "FAIL: a moved completion re-encoded (invocations=$COUNT5, want $COUNT4)"; exit 1
+fi
+grep -q "skip: journaled complete, the encoded file has moved on" "$TMP/run5.log" \
+  || { echo "FAIL: no moved-on skip line in run 5"; exit 1; }
+# The completion still shows in the journal — the Recent completions
+# list reads exactly this file.
+grep -q '"output_path": *"' "$J" || { echo "FAIL: journal lost the moved file's entry"; exit 1; }
+echo "run5: journaled complete, moved on — zero encodes (invocations=$COUNT5)"
+
+echo "SMOKE OK: encode=$COUNT1 restart-skip=$COUNT1 upgrade-reencode=$COUNT3 stable-skip=$COUNT4 moved-on-skip=$COUNT5"

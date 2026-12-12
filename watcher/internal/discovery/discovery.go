@@ -49,6 +49,14 @@ type Planner struct {
 	journal     *journal.Journal
 	queue       *queue.Queue
 
+	// journalVouch (ADR 0016): a journal entry matching the source's
+	// fingerprint vouches completion even when the encoded file has
+	// moved on from its published path. The zero value is the
+	// pre-v2 output-gated rule — tests written against it stay
+	// pinned — and main bridges the config default (on) via
+	// SetJournalVouch.
+	journalVouch bool
+
 	mu     sync.Mutex
 	rearms map[string]bool // source paths whose next stable report re-arms
 
@@ -136,6 +144,15 @@ func (p *Planner) SkipCount() int64 {
 	return p.skips.Load()
 }
 
+// SetJournalVouch arms ADR 0016's rule: a journal entry matching the
+// source's fingerprint vouches completion regardless of the output
+// file's presence. Process-lifetime config, set once by main from
+// the JOURNAL_VOUCH knob (which defaults on) before the watcher
+// starts.
+func (p *Planner) SetJournalVouch(vouch bool) {
+	p.journalVouch = vouch
+}
+
 // OnStable applies the durable-state decision tree to one stable file
 // and enqueues, restores, re-arms, or skips it accordingly.
 func (p *Planner) OnStable(sourcePath string) {
@@ -196,42 +213,59 @@ func (p *Planner) OnStable(sourcePath string) {
 		return
 	}
 
-	// Skip oracle: a final output that exists is authoritative, if the
-	// journal can vouch that the source is unchanged since its encode.
+	// Skip oracle (ADR 0002, revised by ADR 0016): the journal is
+	// consulted FIRST. A witnessed entry whose fingerprint matches
+	// the source vouches completion regardless of the output file's
+	// presence — the operator's tooling moves finished encodes out
+	// of the output tree, and the old output-gated rule re-encoded
+	// them blindly. The vouch knob (default on) is the escape hatch
+	// to the pre-v2 semantics.
+	outputExists := false
 	if _, err := os.Stat(final); err == nil {
-		rec, ok := p.journal.Get(final)
-		switch {
-		case ok && rec.Matches(sourcePath, info.Size(), info.ModTime()):
-			p.skips.Add(1)
+		outputExists = true
+	}
+	jrec, journaled := p.journal.Get(final)
+	if journaled && jrec.Matches(sourcePath, info.Size(), info.ModTime()) && (outputExists || p.journalVouch) {
+		p.skips.Add(1)
+		if outputExists {
 			log.Printf("skip: output exists and source unchanged since its encode: file=%s output=%s",
 				sourcePath, final)
-			return
-		case !ok:
-			// The output predates the journal (ADR 0002 inferred
-			// completion): nothing can contradict the current source
-			// state, so record it and skip once. The entry becomes a
-			// witnessed completion on this file's next encode.
-			if err := p.journal.Append(journal.Record{
-				SourcePath:    sourcePath,
-				OutputPath:    final,
-				SourceSize:    info.Size(),
-				SourceModTime: info.ModTime(),
-				Witnessed:     false,
-			}); err != nil {
-				log.Printf("warning: recording inferred completion failed: file=%s err=%v", sourcePath, err)
-			}
-			p.skips.Add(1)
-			log.Printf("skip: output predates journal, recording inferred completion: file=%s output=%s",
+		} else {
+			log.Printf("skip: journaled complete, the encoded file has moved on: file=%s output=%s",
 				sourcePath, final)
-			return
-		default:
-			// Fingerprint mismatch: the source changed since its last
-			// encode — e.g. a Sonarr quality upgrade, possibly while the
-			// watcher was down, in which case no change report ever
-			// fired. Re-encode the newer file with a fresh budget.
-			log.Printf("re-encode: source changed since its recorded encode: file=%s output=%s", sourcePath, final)
-			rearm = true
 		}
+		return
+	}
+	if outputExists && !journaled {
+		// The output predates the journal (ADR 0002 inferred
+		// completion): nothing can contradict the current source
+		// state, so record it and skip once. The entry becomes a
+		// witnessed completion on this file's next encode.
+		if err := p.journal.Append(journal.Record{
+			SourcePath:    sourcePath,
+			OutputPath:    final,
+			SourceSize:    info.Size(),
+			SourceModTime: info.ModTime(),
+			Witnessed:     false,
+		}); err != nil {
+			log.Printf("warning: recording inferred completion failed: file=%s err=%v", sourcePath, err)
+		}
+		p.skips.Add(1)
+		log.Printf("skip: output predates journal, recording inferred completion: file=%s output=%s",
+			sourcePath, final)
+		return
+	}
+	if outputExists || (p.journalVouch && journaled) {
+		// Fingerprint mismatch: the source changed since its last
+		// encode — e.g. a Sonarr quality upgrade, possibly while the
+		// watcher was down, in which case no change report ever
+		// fired. Re-encode the newer file with a fresh budget. Under
+		// the vouch rule this also covers the changed-source-with-
+		// moved-output case, which the old flow handled by replaying
+		// the OLD source's attempt budget against the NEW file —
+		// the latent wart ADR 0016 records.
+		log.Printf("re-encode: source changed since its recorded encode: file=%s output=%s", sourcePath, final)
+		rearm = true
 	}
 
 	if rearm {

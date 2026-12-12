@@ -51,7 +51,7 @@ var (
 // changes: the startup log line shows it, so `docker compose logs` always
 // reveals which code the container is actually running (the image is only
 // refreshed on an explicit `docker compose build` / `up --build`).
-const buildVersion = "2026-12-12-native-scrollbars"
+const buildVersion = "2026-12-12-journal-vouch"
 
 func main() {
 	flag.Parse()
@@ -197,6 +197,11 @@ func main() {
 	// or re-arm on source change. It is the single seam between the
 	// poller and the queue — neither knows about the other's state.
 	planner := discovery.New(paths, cfg.MaxAttempts, jrnl, q)
+	// ADR 0016: the journal vouches completion even when the encoded
+	// file has moved on — config.json's JOURNAL_VOUCH, defaulting on.
+	// The planner's zero value is the pre-v2 rule so tests written
+	// against it stay pinned; the watcher bridges the default here.
+	planner.SetJournalVouch(cfg.JournalVouch)
 
 	// inflight tracks encodes currently running so that a source-file
 	// change (e.g. a Sonarr quality upgrade replacing the file mid-encode)
