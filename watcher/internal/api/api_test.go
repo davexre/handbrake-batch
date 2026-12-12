@@ -986,10 +986,32 @@ func TestDashboardPageUsabilitySurface(t *testing.T) {
 	if !strings.Contains(s, "clear the filter to reorder") {
 		t.Error("the page lost the filter-blocked reorder title — order moves on a filtered list would lie about neighbors (issue #56)")
 	}
+	// Titles only (issue #56 soak feedback): the matcher's shape IS
+	// the contract — it sees base(source_path), never the completion
+	// date, duration, attempt count, or row notes. Widening it
+	// breaks this pin.
+	if !strings.Contains(s, "const matches = (p) => !filterText || base(p).toLowerCase().includes(filterText);") {
+		t.Error("the title-only matcher changed shape — search must see the file's base name and nothing else (issue #56)")
+	}
+	// Instant on typing (issue #56 soak feedback): the completions
+	// table renders from /api/history, not the SSE frame — the
+	// filter must re-render it from the stored response, or the
+	// table waits for the 30-second refresh and reads as "some
+	// sections don't search."
+	if !strings.Contains(s, "if (lastHistory) renderHistory(lastHistory);") {
+		t.Error("the filter does not re-render the completions table from the last history response — it would lag up to 30s (issue #56)")
+	}
 
 	// Issue #55: every section a bounded scroll pane, headings
 	// sticky inside their own scroll box.
 	if !strings.Contains(s, "max-height") || !strings.Contains(s, "position: sticky") {
 		t.Error("the page lost its section panes — a long list would stretch the page instead of scrolling (issue #55)")
+	}
+	// And the panes must LOOK scrollable: overlay scrollbars hide
+	// until scrolled, so a bounded pane read as a truncated list —
+	// the soak feedback that landed the always-visible custom
+	// scrollbars.
+	if !strings.Contains(s, "::-webkit-scrollbar") || !strings.Contains(s, "scrollbar-color") {
+		t.Error("the page lost its always-visible scrollbar styling — the panes would not look scrollable (issue #55 soak feedback)")
 	}
 }

@@ -45,7 +45,20 @@
      background, because the rows scroll under it. */
   main > section {
     max-height: 340px; overflow-y: auto; scrollbar-gutter: stable;
+    scrollbar-width: thin; scrollbar-color: var(--line) transparent;
   }
+  /* Always-visible scrollbars (issue #55 soak feedback): overlay
+     scrollbars stay hidden until the user scrolls, so a bounded
+     pane read as a truncated list rather than a scrollable one.
+     Custom-styled scrollbars render permanently in the webkit
+     family whenever the pane is scrollable — and show nothing
+     when the content fits, which is the honest default. Firefox
+     gets the themed colors and thin gauge via the standard
+     properties above. */
+  main > section::-webkit-scrollbar { -webkit-appearance: none; width: 8px; }
+  main > section::-webkit-scrollbar-track { background: transparent; }
+  main > section::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; }
+  main > section::-webkit-scrollbar-thumb:hover { background: var(--accent); }
   main > section > h2 {
     position: sticky; top: 0; z-index: 1;
     background: var(--bg); padding-top: 2px;
@@ -236,9 +249,12 @@ function togglePause() { post($("pause-btn").dataset.paused === "yes" ? "/api/re
 
 // One header filter, client-side (issue #56, ADR 0015): a
 // case-insensitive substring on each file's BASE name — "a
-// particular title" — narrowing every section at once. The
-// dashboard stays an observer: it filters what is on screen, and
-// the header counts stay true (they count state, not display).
+// particular title" — narrowing every section at once. Titles only,
+// deliberately: the match never sees the completion date, the
+// duration, the attempt count, or any row note — typing "dec" or
+// "10:30" finds nothing, because a title hunt is about names.
+// The dashboard stays an observer: it filters what is on screen,
+// and the header counts stay true (they count state, not display).
 // Zero-match sections hide while a filter is active, so a title
 // hunt collapses the page to what matters.
 let filterText = "";
@@ -249,10 +265,16 @@ function setSectionVisible(id, hasVisible) {
 }
 $("filter").addEventListener("input", () => {
   filterText = $("filter").value.trim().toLowerCase();
-  // The next SSE frame re-renders with the filter — but at one
-  // frame per second that feels slow for typing, so re-render the
-  // last frame immediately.
+  // Typing must re-render EVERY section immediately — not wait for
+  // the next SSE frame (1s) or the history refresh (30s). The
+  // completions table was the slow one (issue #56 soak feedback):
+  // it renders from /api/history, not the frame, so a filter left
+  // it untouched for up to half a minute — reading as "search
+  // matches things it shouldn't" while the table simply hadn't
+  // narrowed yet. Both sources now re-render from their last
+  // responses, zero network on the keystroke.
   if (lastFrame) render(lastFrame);
+  if (lastHistory) renderHistory(lastHistory);
 });
 
 function render(f) {
@@ -345,20 +367,32 @@ function render(f) {
   setSectionVisible("startup-skipped", skipList.length > 0);
 }
 
-async function loadHistory() {
-  try {
-    const r = await fetch("/api/history?limit=20");
-    const h = await r.json();
-    $("avg").textContent = h.avg_duration_ms ? " · avg " + fmtDur(h.avg_duration_ms) : "";
-    const histList = h.entries.filter(e => matches(e.source_path));
-    setHTML($("history"), histList.length ? histList.map(e => `
+// The completions table renders from the last /api/history
+// response, not from the SSE frame — so the filter re-renders it
+// locally from the stored response, exactly as render(lastFrame)
+// does for the frame sections. It used to wait for the 30-second
+// refresh to apply a filter (issue #56 soak feedback), which read
+// as "some sections don't search" while the table simply hadn't
+// narrowed yet.
+let lastHistory = null;
+function renderHistory(h) {
+  $("avg").textContent = h.avg_duration_ms ? " · avg " + fmtDur(h.avg_duration_ms) : "";
+  const histList = h.entries.filter(e => matches(e.source_path));
+  setHTML($("history"), histList.length ? histList.map(e => `
       <tr>
         <td class="name">${esc(base(e.source_path))}${e.witnessed ? "" : ' <span class="meta">(inferred)</span>'}</td>
         <td class="num">${new Date(e.completed_at).toLocaleString()}</td>
         <td class="num">${fmtDur(e.duration_ms)}</td>
         <td><button data-cmd="reencode" data-path="${esc(e.output_path)}">Re-encode</button></td>
       </tr>`).join("") : '<tr><td colspan="4" class="empty">no completions yet</td></tr>');
-    setSectionVisible("history", histList.length > 0);
+  setSectionVisible("history", histList.length > 0);
+}
+
+async function loadHistory() {
+  try {
+    const r = await fetch("/api/history?limit=20");
+    lastHistory = await r.json();
+    renderHistory(lastHistory);
   } catch (e) { /* next tick retries via the 30s refresh */ }
 }
 
