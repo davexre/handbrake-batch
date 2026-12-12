@@ -219,7 +219,13 @@ Completions from before this build show their duration as *unknown*
 The API is an observer: a port conflict or client bug logs a warning
 and encoding continues unaffected, and the dashboard holds no state of
 its own — it composes the queue, the journal, and the in-flight
-tracker.
+tracker. The page itself is built for real libraries (ADR 0015):
+every section scrolls independently with its heading pinned, a
+title filter in the header narrows all sections at once (zero-match
+sections hide while filtering; the counts stay true), and the
+Recent completions table sits above the startup skips — the live
+signal first. The filter narrows what is on screen; it does not
+search the journal beyond the recent completions shown.
 
 ## Quick start
 

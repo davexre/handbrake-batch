@@ -38,7 +38,17 @@
   button.danger:hover { border-color: var(--bad); }
   main { max-width: 980px; margin: 0 auto; padding: 16px 20px 60px; }
   section { margin: 22px 0; }
-  section > h2 {
+  /* Every list section is an independently scrolling pane (issue
+     #55): the page's height is bounded by its section count, not
+     its item count. Each heading sticks inside its own scroll box
+     so context never scrolls away — and needs the opaque page
+     background, because the rows scroll under it. */
+  main > section {
+    max-height: 340px; overflow-y: auto; scrollbar-gutter: stable;
+  }
+  main > section > h2 {
+    position: sticky; top: 0; z-index: 1;
+    background: var(--bg); padding-top: 2px;
     font-size: 12px; text-transform: uppercase; letter-spacing: .08em;
     color: var(--dim); margin: 0 0 8px;
   }
@@ -69,6 +79,11 @@
   .empty { color: var(--dim); font-style: italic; padding: 4px 2px; }
   .flash { color: var(--ok); font-size: 12.5px; min-width: 1px; }
   .flash.err { color: var(--bad); }
+  #filter {
+    background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 5px 10px; font: inherit; width: 180px;
+  }
+  #filter:focus { outline: none; border-color: var(--accent); }
 </style>
 </head>
 <body>
@@ -82,6 +97,7 @@
     <span class="count"><span class="label">startup</span> <b id="c-startup">0</b></span>
     <span class="count"><span class="label">skipped</span> <b id="c-skipped">0</b></span>
   </div>
+  <input id="filter" type="search" placeholder="filter by title…" autocomplete="off" spellcheck="false" aria-label="Filter sections by title">
   <span class="spacer"></span>
   <span class="flash" id="flash"></span>
   <button id="pause-btn" onclick="togglePause()">Pause</button>
@@ -104,15 +120,15 @@
     <ul id="parked"><li class="empty">nothing parked</li></ul>
   </section>
   <section>
-    <h2>Skipped at startup</h2>
-    <ul id="startup-skipped"><li class="empty">no startup skips</li></ul>
-  </section>
-  <section>
     <h2>Recent completions <span class="meta" id="avg"></span></h2>
     <table>
       <thead><tr><th>File</th><th>Completed</th><th>Duration</th><th></th></tr></thead>
       <tbody id="history"><tr><td colspan="4" class="empty">no completions yet</td></tr></tbody>
     </table>
+  </section>
+  <section>
+    <h2>Skipped at startup</h2>
+    <ul id="startup-skipped"><li class="empty">no startup skips</li></ul>
   </section>
 </main>
 <script>
@@ -218,10 +234,32 @@ document.addEventListener("click", (ev) => {
 
 function togglePause() { post($("pause-btn").dataset.paused === "yes" ? "/api/resume" : "/api/pause"); }
 
+// One header filter, client-side (issue #56, ADR 0015): a
+// case-insensitive substring on each file's BASE name — "a
+// particular title" — narrowing every section at once. The
+// dashboard stays an observer: it filters what is on screen, and
+// the header counts stay true (they count state, not display).
+// Zero-match sections hide while a filter is active, so a title
+// hunt collapses the page to what matters.
+let filterText = "";
+let lastFrame = null;
+const matches = (p) => !filterText || base(p).toLowerCase().includes(filterText);
+function setSectionVisible(id, hasVisible) {
+  $(id).closest("section").style.display = !filterText || hasVisible ? "" : "none";
+}
+$("filter").addEventListener("input", () => {
+  filterText = $("filter").value.trim().toLowerCase();
+  // The next SSE frame re-renders with the filter — but at one
+  // frame per second that feels slow for typing, so re-render the
+  // last frame immediately.
+  if (lastFrame) render(lastFrame);
+});
+
 function render(f) {
   // Never swap the DOM under an active press (issue #27): hold the
   // frame until the pointer releases.
   if (pressDepth > 0) { deferredFrame = f; return; }
+  lastFrame = f;
 
   $("c-queued").textContent = f.counts.queued;
   $("c-running").textContent = f.counts.running;
@@ -234,7 +272,8 @@ function render(f) {
   btn.dataset.paused = f.paused ? "yes" : "no";
   btn.textContent = f.paused ? "Resume" : "Pause";
 
-  setHTML($("running"), f.running.length ? f.running.map(j => `
+  const runList = f.running.filter(j => matches(j.source_path));
+  setHTML($("running"), runList.length ? runList.map(j => `
     <div class="card">
       <div class="row"><span class="name">${esc(base(j.source_path))}</span>
         <span class="bar"><i style="width:${j.progress.toFixed(1)}%"></i></span>
@@ -242,32 +281,45 @@ function render(f) {
         <button class="danger" data-cmd="cancel" data-path="${esc(j.source_path)}">Cancel</button>
       </div>
     </div>`).join("") : '<div class="empty">nothing running</div>');
+  setSectionVisible("running", runList.length > 0);
 
   // A discovered source inside its stability window — a first-time
   // copy still growing into the input tree, or a changed source (e.g.
   // a Sonarr upgrade, possibly mid-encode) — sits here until it stops
   // changing (issues #17, #18). The countdown comes from the poller's
   // stability clock, so the state is legible instead of mysterious.
-  setHTML($("awaiting"), f.awaiting.length ? f.awaiting.map(j => `
+  const awaitList = f.awaiting.filter(j => matches(j.source_path));
+  setHTML($("awaiting"), awaitList.length ? awaitList.map(j => `
     <div class="card"><div class="row">
       <span class="name">${esc(base(j.source_path))}</span>
       <span class="meta">${j.eligible_in_sec > 0 ? "eligible in ~" + j.eligible_in_sec + "s" : "eligible now"}</span>
     </div></div>`).join("") : '<div class="empty">nothing awaiting stability</div>');
+  setSectionVisible("awaiting", awaitList.length > 0);
 
-  setHTML($("queued"), f.queued.length ? f.queued.map((j, i, all) => `
+  const queueList = f.queued.filter(j => matches(j.source_path));
+  // Reordering needs the full queue visible (issue #56): on a
+  // filtered list the displayed neighbors are not the true
+  // neighbors, and a "move down" that looks like the last row
+  // would lie. The reorder buttons disable while a filter is
+  // active, and their title says why; Hold and Forget stay live —
+  // they act on the row itself, not its neighbors.
+  const noReorder = filterText ? ' disabled title="clear the filter to reorder"' : "";
+  setHTML($("queued"), queueList.length ? queueList.map((j, i, all) => `
     <li><div class="row">
       <span class="name">${esc(base(j.source_path))}</span>
       ${j.attempts ? `<span class="meta">attempt ${j.attempts + 1}</span>` : ""}
       <span class="spacer"></span>
-      <button ${i === 0 ? "disabled" : ""} title="Encode first" data-cmd="reorder" data-path="${esc(j.source_path)}" data-dir="top">${icoTop}</button>
-      <button ${i === 0 ? "disabled" : ""} title="Encode earlier" data-cmd="reorder" data-path="${esc(j.source_path)}" data-dir="up">${icoUp}</button>
-      <button ${i === all.length - 1 ? "disabled" : ""} title="Encode later" data-cmd="reorder" data-path="${esc(j.source_path)}" data-dir="down">${icoDown}</button>
-      <button ${i === all.length - 1 ? "disabled" : ""} title="Encode last" data-cmd="reorder" data-path="${esc(j.source_path)}" data-dir="bottom">${icoBottom}</button>
+      <button ${i === 0 ? "disabled" : ""}${noReorder} title="Encode first" data-cmd="reorder" data-path="${esc(j.source_path)}" data-dir="top">${icoTop}</button>
+      <button ${i === 0 ? "disabled" : ""}${noReorder} title="Encode earlier" data-cmd="reorder" data-path="${esc(j.source_path)}" data-dir="up">${icoUp}</button>
+      <button ${i === all.length - 1 ? "disabled" : ""}${noReorder} title="Encode later" data-cmd="reorder" data-path="${esc(j.source_path)}" data-dir="down">${icoDown}</button>
+      <button ${i === all.length - 1 ? "disabled" : ""}${noReorder} title="Encode last" data-cmd="reorder" data-path="${esc(j.source_path)}" data-dir="bottom">${icoBottom}</button>
       <button data-cmd="hold" data-path="${esc(j.source_path)}">Hold</button>
       <button title="Drop the cycle; keep the existing output" data-cmd="forget" data-path="${esc(j.source_path)}">Forget</button>
     </div></li>`).join("") : '<li class="empty">queue is empty</li>');
+  setSectionVisible("queued", queueList.length > 0);
 
-  setHTML($("parked"), f.parked.length ? f.parked.map(j => `
+  const parkList = f.parked.filter(j => matches(j.source_path));
+  setHTML($("parked"), parkList.length ? parkList.map(j => `
     <li><div class="row">
       <span class="name">${esc(base(j.source_path))}</span>
       <span class="meta">parked after ${j.attempts} attempt${j.attempts === 1 ? "" : "s"}</span>
@@ -276,11 +328,13 @@ function render(f) {
       <button title="Drop the cycle; keep the existing output" data-cmd="forget" data-path="${esc(j.source_path)}">Forget</button>
     </div>${j.last_error ? `<div class="err">${esc(j.last_error)}</div>` : ""}</li>`).join("")
     : '<li class="empty">nothing parked</li>');
+  setSectionVisible("parked", parkList.length > 0);
 
   // Files the startup census passed over (ADR 0009): durably skipped,
   // their own blue list — never mixed into the failure rows above.
   // Re-arm releases one; a source change re-arms it by itself.
-  setHTML($("startup-skipped"), f.startup_skipped.length ? f.startup_skipped.map(j => `
+  const skipList = f.startup_skipped.filter(j => matches(j.source_path));
+  setHTML($("startup-skipped"), skipList.length ? skipList.map(j => `
     <li><div class="row">
       <span class="name">${esc(base(j.source_path))}</span>
       <span class="note">skipped at startup</span>
@@ -288,6 +342,7 @@ function render(f) {
       <button title="Encode it after all" data-cmd="rearm" data-path="${esc(j.source_path)}">Re-arm</button>
     </div></li>`).join("")
     : '<li class="empty">no startup skips</li>');
+  setSectionVisible("startup-skipped", skipList.length > 0);
 }
 
 async function loadHistory() {
@@ -295,13 +350,15 @@ async function loadHistory() {
     const r = await fetch("/api/history?limit=20");
     const h = await r.json();
     $("avg").textContent = h.avg_duration_ms ? " · avg " + fmtDur(h.avg_duration_ms) : "";
-    setHTML($("history"), h.entries.length ? h.entries.map(e => `
+    const histList = h.entries.filter(e => matches(e.source_path));
+    setHTML($("history"), histList.length ? histList.map(e => `
       <tr>
         <td class="name">${esc(base(e.source_path))}${e.witnessed ? "" : ' <span class="meta">(inferred)</span>'}</td>
         <td class="num">${new Date(e.completed_at).toLocaleString()}</td>
         <td class="num">${fmtDur(e.duration_ms)}</td>
         <td><button data-cmd="reencode" data-path="${esc(e.output_path)}">Re-encode</button></td>
       </tr>`).join("") : '<tr><td colspan="4" class="empty">no completions yet</td></tr>');
+    setSectionVisible("history", histList.length > 0);
   } catch (e) { /* next tick retries via the 30s refresh */ }
 }
 
