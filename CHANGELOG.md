@@ -6,6 +6,242 @@ previous tag. Sections are generated — never hand-edited; if a
 section is wrong, the fix belongs in the generator or the commits,
 not in this file.
 
+## v1.5.0 — 2026-12-12
+
+Build: `2026-12-12-native-scrollbars`
+
+### Documentation
+
+- **docs: close out workstream 15 in the ledger**
+  Row 15 verified against reality before editing: PR #60 MERGED
+  (2026-12-12), issues #55, #56, and #57 all CLOSED via the PR body.
+
+  The row records both halves of the soak honestly, the rows 8/9
+  pattern: search confirmed perfect — titles-only and instant on
+  every section, with the 30-second history lag exposed as the real
+  bug behind the "what does it match" confusion — and the scrollbar
+  affordance accepted as native after two failed approaches
+  (Chromium's overlay mode ignores the classic webkit recipe, and a
+  drawn bar glued itself to the scrolling content). ADR 0015's
+  closing section carries the full arc for the next cold start: a
+  closed lesson, not an open problem.
+
+  With this the v1.5.0 milestone's build phase is done — one
+  workstream, three issues, five soak-feedback commits, one
+  deliberate reversal — and the release cut is the remaining step.
+
+- **docs: ledger row 15 references PR #60**
+
+
+### Internal
+
+- **dashboard: native scrollbars accepted — the drawn bar retires (issue #55 soak feedback, round 3)**
+  The drawn bar's handle was glued to the scrolling content — an
+  absolutely-positioned child of a scroll container rides along
+  with it, so the "handle" traveled up with the list instead of
+  tracking the viewport. The operator watched it happen, weighed the
+  correct fix (restructuring every section into a wrapper + scroller
+  + bar — real surgery on the page for an affordance nicety), and
+  made the call: fall back and live with the platform's own
+  behavior.
+
+  The fallback is deliberate and total: no ::-webkit-scrollbar
+  styling (which modern Chromium ignores under overlay/fluent mode
+  anyway — the round-1 lesson on the operator's Brave), no drawn
+  machinery (gone, with the test and smoke pins flipped to catch
+  remnants), just the panes — max-height, overflow-y, sticky
+  headings — and the platform's bars, overlay until scrolled on
+  macOS, classic where the OS shows them. scrollbar-gutter: stable
+  returns for the environments whose bars take space.
+
+  ADR 0015 gains the arc as its closing section, the way the next
+  cold start should meet it: the affordance was attempted twice,
+  failed twice — once on the platform's phase-out, once on the
+  scroll-container geometry — and the operator accepted native
+  behavior deliberately. Fighting scrollbar rendering is a closed
+  lesson, not an open problem.
+
+  The confirmed search fixes are untouched: titles-only matcher
+  pinned by shape, instant local re-render of both sources on every
+  keystroke.
+
+  buildVersion bumps to 2026-12-12-native-scrollbars so the re-soak
+  identifies the final state.
+
+  Gate: go vet + go test -race (191 tests) + the web-ui smoke green
+  with the flipped pins.
+
+- **dashboard: drawn scrollbars — no CSS forces native bars in every browser (issue #55 soak feedback, round 2)**
+  The first fix (custom ::-webkit-scrollbar styling, the classic
+  recipe) failed on the operator's actual browser: Brave, which is
+  Chromium — where the recipe's classic-bar forcing has quietly
+  stopped applying. Modern Chromium ignores webkit scrollbar
+  styling whenever its overlay/fluent scrollbar mode is active
+  (macOS's default), the announced phase-out of the old trick;
+  Firefox never honored the pseudo-elements at all. The deduction at
+  the time blamed Firefox; the operator's browser report corrected
+  it. Either way the conclusion is the same and final: no CSS can
+  force native scrollbars visible across browsers, so the page stops
+  asking and draws its own.
+
+  The drawn scrollbar: the native bar is hidden everywhere
+  (scrollbar-width: none; ::-webkit-scrollbar { display: none }), and
+  a themed bar overlays each section — shown exactly when the
+  section overflows, hidden when the content fits, identical in every
+  browser, visible before the first scroll. Thumbs re-sync after
+  every render pass (the per-second frame, the filter keystroke, the
+  history refresh) and on every scroll; the bar is pointer-draggable
+  with the same math reversed; wheel, trackpad, and keyboard
+  scrolling stay native underneath. The press-aware rendering never
+  interferes — setHTML touches only the list containers, and a frame
+  deferred during a drag lands on release.
+
+  Same ethos as issue #26's inline-SVG icons: platform rendering
+  that varies by box is replaced with something the page controls.
+  The pins updated with it: the unit test and the web-ui smoke pin
+  the .sbar CSS, syncBars, and BOTH native-hidden rules — a
+  regression back to native bars fails them.
+
+  Known cosmetic edge, honestly stated: if a browser also ignores the
+  hiding rules, its overlay bar appears alongside the drawn one
+  during scroll — overlap at the same right edge, harmless; the
+  re-soak will show whether Brave honors the hide.
+
+  Structure pins only, per the standing #26/#27 acknowledgment — the
+  visible affordance and the drag gate is the operator's re-soak.
+
+  buildVersion bumps to 2026-12-12-drawn-scrollbars so the re-soak
+  identifies the build.
+
+  Gate: go vet + go test -race (191 tests) + the web-ui smoke green
+  with the updated pins.
+
+- **dashboard: soak feedback — visible scrollbars, pinned title-only search, instant filtering (issues #55, #56)**
+  Two rounds of soak feedback on the dashboard-usability branch,
+  one causal arc.
+
+  Item 1 — always-visible scrollbars (issue #55): the panes reserved
+  the scrollbar gutter but overlay scrollbars stay hidden until the
+  user scrolls, so a bounded section read as a truncated list rather
+  than a scrollable one. Custom-styled scrollbars render
+  permanently whenever a pane is scrollable — and show nothing when
+  the content fits, the honest default. The webkit family gets the
+  themed 8px bar (track transparent, thumb the line color, accent on
+  hover); Firefox gets the standard scrollbar-color and thin gauge.
+
+  Items 2 and 3 — one discovery (issue #56): the operator asked to
+  "limit search to the titles, leave out other fields like the
+  completion date," and then found what actually confused them — some
+  sections took a long time to apply the filter. Both observations
+  are the same bug. The matcher was ALWAYS title-only — base names,
+  never dates, durations, attempt counts, or notes, exactly ADR
+  0015's contract — but the Recent completions table renders from
+  /api/history, not the SSE frame, so a filter left it untouched for
+  up to the 30-second refresh. The table kept showing every row with
+  its date while the operator hunted a title, reading exactly as
+  "search looks at the completion date."
+
+  The fix mirrors the frame pattern: loadHistory stores its last
+  response, renderHistory renders from it, and the filter's input
+  handler re-renders BOTH sources locally on the keystroke — zero
+  network, every section narrows instantly. The title-only contract
+  is now stated at the matcher itself and pinned by shape at both
+  test layers: widening it to any other field breaks
+  TestDashboardPageUsabilitySurface and the web-ui smoke alike, and
+  losing the instant history re-render breaks them too.
+
+  The structure pins are honest about their limit, as the #26/#27
+  lesson requires: shape, not behavior — the real keystroke
+  snappiness and the permanent bars gate is the operator's re-soak.
+
+  buildVersion bumps to 2026-12-12-dashboard-feedback so the
+  re-soak identifies the build.
+
+  Gate: go vet + go test -race (191 tests) + the web-ui smoke green
+  with the new pins.
+
+- **dashboard: searchable, scrollable, re-ordered sections (issues #55, #56, #57)**
+  Three v1.5.0 milestone issues from the operator's own use of the
+  dashboard on a real library, one ADR (0015) recording the
+  2026-12-12 answers, one page — one commit, the #23/#24 house
+  pattern for polish items that share the page file.
+
+  #57 — the Recent completions table moves directly above Skipped at
+  startup: completions are the live signal, startup skips are
+  steady-state noise. "Processed" meant the completions table and
+  "skipped" the startup list — the only skipped list on the page,
+  oracle skips deliberately being a count, not a list.
+
+  #55 — every list section becomes an independently scrolling pane
+  at a bounded height with its heading sticky inside its own scroll
+  box: the page's height is now bounded by its section count, not
+  its item count. Uniform on purpose — a long queue and a long park
+  list are the same problem, and "keep the UI compact" is a property
+  of the page, not of three named lists.
+
+  #56 — one filter input in the header, client-side: a
+  case-insensitive substring on each file's base name ("a particular
+  title"), narrowing every section at once; zero-match sections hide
+  while a filter is active; the header counts stay true, because
+  they count state, not display. The dashboard stays an observer
+  (ADR 0003's shape) — the filter narrows what is on screen and
+  deliberately does not search the whole journal. One honesty rule
+  rides with it: the reorder buttons disable while a filter is active
+  (a displayed neighbor is not a true neighbor — a "move down" that
+  looks like the last row would lie), with the title saying why;
+  Hold, Cancel, Re-arm, and Forget stay live because they act on the
+  row itself.
+
+  The interaction-testing limit is acknowledged the way #26/#27
+  taught: served-HTML pins and the smoke's greps prove structure —
+  the input, the order, the pane CSS, the honesty title — while the
+  real filtering and scrolling gate is the operator's soak.
+  TestDashboardPageUsabilitySurface pins the structure;
+  smoke-web-ui.sh pins it again at process level.
+
+  buildVersion bumps to 2026-12-12-dashboard-usability so the soak
+  identifies the build.
+
+  Gate: go vet + go test -race (191 tests) + all five smokes green.
+
+- **ADR 0015: dashboard usability — searchable, scrollable, re-ordered sections**
+  Three v1.5.0 milestone issues from the operator's own use of the
+  dashboard on a real library.
+
+  The operator answered the three open questions on 2026-12-12:
+
+  - #57: "processed" is the Recent completions table and "skipped"
+    is Skipped at startup — the only skipped list on the page, oracle
+    skips deliberately being a count, not a list. The table moves
+    directly above the blue section; completions are the live signal,
+    startup skips are steady-state noise.
+  - #56: one filter input in the header, client-side — a
+    case-insensitive substring on each file's base name, filtering
+    every section at once. Zero-match sections hide while a filter is
+    active; the header counts stay true (they count state, not
+    display). The dashboard stays an observer (ADR 0003): the filter
+    narrows what is on screen, and deliberately does not search the
+    whole journal — a server-side search API would grow the dashboard
+    past its read surface for a case nobody asked for.
+  - #55: every list section — running, awaiting, queued, parked,
+    startup-skipped, completions — becomes an independently
+    scrollable pane at a bounded height with its heading sticky
+    inside the scroll box. Uniform: a long queue and a long park list
+    are the same problem.
+
+  Considered and declined: per-section search boxes (a title hunt
+  means typing it several times), server-side journal search (the
+  observer shape is the design), and scrolling only the three named
+  sections ("keep the UI compact" is a property of the page, not of
+  three lists).
+
+  The interaction-testing limit is acknowledged up front — the #26/#27
+  lesson: served-HTML pins prove structure, not behavior. The page
+  tests pin the input, the section order, and the pane CSS; the real
+  filtering and scrolling gate is the operator's soak.
+
+  Ledger row 15 opened; the behavior lands as the next commits on
+  this branch.
 ## v1.4.1 — 2026-12-11
 
 Build: `2026-12-11-cross-device-publish`
