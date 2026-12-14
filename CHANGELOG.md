@@ -6,6 +6,118 @@ previous tag. Sections are generated — never hand-edited; if a
 section is wrong, the fix belongs in the generator or the commits,
 not in this file.
 
+## v1.7.0 — 2026-12-14
+
+Build: `2026-12-14-encode-details`
+
+### Documentation
+
+- **docs: close out workstream 17 in the ledger**
+
+- **docs: ledger row 17 references PR #66**
+
+- **docs: README for the encode-details modal (ADR 0017)**
+  The dashboard section documents the Details button — the modal,
+  never a navigation, showing the Selection's per-track reasons and
+  the exact re-runnable invocation, with pre-field completions
+  showing "not recorded" honestly — and the routes table notes that
+  history entries carry the business logic and invocation.
+
+
+### Internal
+
+- **encode details: the Selection's reasons and the exact invocation ride every completion (issue #65)**
+  The operator asked for the how-and-why of each encode to be
+  recorded and shown on demand — which audio and subtitle tracks,
+  and why each was chosen, stored beside the encode history,
+  displayed in a pop-up.
+
+  The pleasant surprise, recorded in ADR 0017: the Selection already
+  carries the why (the audio reason — English audio or the
+  no-English fallback warning — and the subtitle mode: forced, full
+  English, Foreign Audio Scan), and every Result already carries the
+  Decision back to runJob. What never existed was the persistence
+  and the display.
+
+  The operator answered the two open questions on 2026-12-14: record
+  the Selection with its reasons plus the exact HandBrakeCLI
+  invocation — the args ARE the parameters, re-runnable by hand —
+  with no CLI output kept (the flood-never-accumulated stance,
+  ADR 0001, preserved); and the button reads "Details".
+
+  Mechanism, additive at every layer per the DurationMs precedent:
+  the journal's Record gains selection (the journal owns the record
+  type — no dependency on the policy package) and cli_args; the
+  encoder's Result gains the args beside the Decision it already
+  carries, captured where buildArgs renders; runJob stamps both at
+  success, so a re-encode supersedes them with the fresh values like
+  every other field. The served history entries carry both fields;
+  entries predating them parse unchanged and the modal shows
+  "parameters not recorded (predates this build)" — never a lie.
+
+  The page: a Details button beside Re-encode per completions row,
+  identifying its entry by output path from the client-side history
+  copy — no new route — opening a fixed-overlay modal (the issue's
+  no-navigation requirement) with the per-track reasons in prose and
+  the exact command line in monospace, args-with-spaces quoted so
+  the line is re-runnable. The press-aware, diff-skipped rendering
+  never touches the modal; Esc and the backdrop close it.
+
+  Pinned at every layer: the journal round-trip (legacy lines parse
+  without phantom fields), the runJob end-to-end entry (the golden
+  Selection's audio reason and forced mode, the rendered
+  invocation), the served history fields (pre-field entries serve
+  clean), and the modal's structural surface. One test lesson
+  folded in: decoding into a reused response struct leaves absent
+  JSON fields at their previous values — the pre-field entry
+  inherited the previous entry's fields and failed an assertion
+  about the server; the fresh-struct fix carries the comment.
+
+  buildVersion bumps to 2026-12-14-encode-details so the soak
+  identifies the build.
+
+  Gate: go vet + go test -race (203 tests) + all five smokes green,
+  the web-ui smoke now asserting the served selection and cli_args
+  and the modal's presence on the page.
+
+- **ADR 0017: encode details — the how-and-why of every completion, on demand**
+  Issue #65: record the parameters used to transcode each file, with
+  some indication of why each was chosen, stored alongside the
+  encode history, displayed on request in a pop-up.
+
+  The Selection already carries the why — the audio reason
+  (English audio, or the no-English fallback warning) and the
+  subtitle mode (forced, full English, Foreign Audio Scan) — and
+  every Result already carries the Decision back. What never existed
+  was the persistence and the display.
+
+  The operator answered the two open questions on 2026-12-14:
+
+  - What gets recorded: the Selection with its reasons plus the
+    exact HandBrakeCLI invocation — the args ARE the parameters; no
+    CLI output is kept, preserving the flood-never-accumulated
+    stance ADR 0001 recorded. The journal stays lean; old entries
+    show "not recorded (predates this build)".
+  - The button reads "Details" — accurate for the scope.
+
+  Mechanism: the journal entry gains two additive fields —
+  selection (the journal owns the record type; no dependency on the
+  policy package) and cli_args (the exact argument vector). The
+  encoder's Result gains the args beside the Decision it already
+  carries; runJob stamps both at success; a re-encode supersedes
+  them with the fresh values, like every other field. The page's
+  Recent completions gains a per-row Details button identifying its
+  entry by output path from the client-side history copy — no new
+  route — opening a modal that never navigates away.
+
+  Considered and declined: bounded or full CLI output (noise at
+  per-entry cost; full storage reverses a recorded stance), a
+  separate detail store (the journal already is the completion
+  record — a second store is a second sync, declined twice before),
+  and a per-file API route (the entry rides /api/history).
+
+  Ledger row 17 opened; the behavior lands as the next commits on
+  this branch.
 ## v1.6.0 — 2026-12-12
 
 Build: `2026-12-12-journal-vouch`
