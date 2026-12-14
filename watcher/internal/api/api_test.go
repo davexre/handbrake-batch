@@ -1016,3 +1016,104 @@ func TestDashboardPageUsabilitySurface(t *testing.T) {
 		t.Error("drawn-scrollbar remnants survived the native fallback (issue #55 round 3)")
 	}
 }
+
+// ADR 0017's served surface: the history entries carry the
+// Selection's reasons and the exact invocation, and entries
+// predating the fields serve without them — the modal's
+// "not recorded" case.
+func TestHistoryServesSelectionAndArgs(t *testing.T) {
+	ts, _, _, jrnl, _, output, _, _ := newServer(t)
+	if err := jrnl.Append(journal.Record{
+		SourcePath: "/in/movie.mkv", OutputPath: output + "/movie.m4v",
+		Witnessed: true, DurationMs: 5000,
+		Selection: &journal.SelectionRecord{
+			AudioTrack:   1,
+			AudioLang:    "eng",
+			AudioReason:  "English audio track",
+			SubtitleMode: "forced", SubtitleTrack: 2,
+			EnglishAudio: true,
+		},
+		CLIArgs: []string{"--audio", "1,1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var resp struct {
+		Entries []struct {
+			Selection *journal.SelectionRecord `json:"selection"`
+			CLIArgs   []string                 `json:"cli_args"`
+		} `json:"entries"`
+	}
+	getJSON(t, ts.URL+"/api/history?limit=10", &resp)
+	if len(resp.Entries) == 0 {
+		t.Fatal("no entries served")
+	}
+	e := resp.Entries[0]
+	if e.Selection == nil || e.Selection.AudioReason != "English audio track" {
+		t.Fatalf("selection not served: %+v", e.Selection)
+	}
+	if len(e.CLIArgs) != 2 || e.CLIArgs[0] != "--audio" {
+		t.Fatalf("cli_args not served: %v", e.CLIArgs)
+	}
+
+	// The pre-field entry serves without them.
+	if err := jrnl.Append(journal.Record{
+		SourcePath: "/in/old.mkv", OutputPath: output + "/old.m4v",
+		Witnessed: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A fresh response struct, deliberately: decoding into a reused
+	// one leaves absent JSON fields at their previous values — the
+	// pre-field entry would inherit movie's leftover selection and
+	// args, failing an assertion about the SERVER.
+	var second struct {
+		Entries []struct {
+			Selection *journal.SelectionRecord `json:"selection"`
+			CLIArgs   []string                 `json:"cli_args"`
+		} `json:"entries"`
+	}
+	getJSON(t, ts.URL+"/api/history?limit=10", &second)
+	var legacyFound bool
+	for _, e := range second.Entries {
+		if e.Selection != nil || e.CLIArgs != nil {
+			continue
+		}
+		legacyFound = true
+	}
+	if !legacyFound {
+		t.Fatal("the pre-field entry was not served without phantom fields")
+	}
+}
+
+// The Details modal's surface (issue #65, ADR 0017), pinned
+// structurally: the modal element, the per-row Details command, its
+// delegated case, and the pre-field fallback line. The modal's real
+// feel — the pop-up behavior the issue requires — is the operator's
+// soak, per the standing #26/#27 acknowledgment.
+func TestDashboardDetailsModalSurface(t *testing.T) {
+	ts, _, _, _, _, _, _, _ := newServer(t)
+	resp, err := http.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	defer resp.Body.Close()
+	page, _ := io.ReadAll(resp.Body)
+	s := string(page)
+
+	if !strings.Contains(s, `id="modal"`) {
+		t.Error("the modal element is missing from the page")
+	}
+	if !strings.Contains(s, `data-cmd="details"`) || !strings.Contains(s, `data-cmd="details-close"`) {
+		t.Error("the Details command buttons are missing — Recent completions cannot open the modal")
+	}
+	if !strings.Contains(s, "case \"details\"") {
+		t.Error("the delegated handler lost the details case")
+	}
+	if !strings.Contains(s, "parameters not recorded (predates this build)") {
+		t.Error("the pre-field fallback line is missing — old completions would show a lie instead")
+	}
+	if !strings.Contains(s, "detailsByOutput") {
+		t.Error("the client-side entry map is gone — the modal would have nothing to read")
+	}
+}

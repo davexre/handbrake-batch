@@ -51,7 +51,7 @@ var (
 // changes: the startup log line shows it, so `docker compose logs` always
 // reveals which code the container is actually running (the image is only
 // refreshed on an explicit `docker compose build` / `up --build`).
-const buildVersion = "2026-12-12-journal-vouch"
+const buildVersion = "2026-12-14-encode-details"
 
 func main() {
 	flag.Parse()
@@ -715,15 +715,32 @@ func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, pat
 		// captured at encode start: an unchanged source skips on every
 		// future discovery; a changed one (Sonarr upgrade) re-encodes.
 		// This also upgrades any earlier inferred completion of the
-		// same output to a witnessed one.
-		if err := jrnl.Append(journal.Record{
+		// same output to a witnessed one. The encode's business logic
+		// rides along (ADR 0017): the Selection's per-track reasons
+		// and the exact invocation the encode ran with.
+		completion := journal.Record{
 			SourcePath:    job.SourcePath,
 			OutputPath:    finalOutputPath,
-			SourceSize:    srcSize,
+			SourceSize:     srcSize,
 			SourceModTime: srcModTime,
 			Witnessed:     true,
 			DurationMs:    time.Since(startedAt).Milliseconds(),
-		}); err != nil {
+			CLIArgs:       result.Args,
+		}
+		if result.Decision != nil {
+			completion.Selection = &journal.SelectionRecord{
+				AudioTrack:    result.Decision.Audio.Track,
+				AudioLang:     result.Decision.Audio.Language,
+				AudioReason:   result.Decision.Audio.Reason,
+				AudioDetail:   result.Decision.Audio.Detail,
+				SubtitleMode:  result.Decision.Subtitle.Mode,
+				SubtitleTrack: result.Decision.Subtitle.Track,
+				SubtitleLang:  result.Decision.Subtitle.Language,
+				SubtitleTitle: result.Decision.Subtitle.Title,
+				EnglishAudio:  result.Decision.EnglishAudio,
+			}
+		}
+		if err := jrnl.Append(completion); err != nil {
 			log.Printf("warning: journaling completion failed: file=%s err=%v", job.SourcePath, err)
 		}
 		log.Printf("encode complete: worker=%d file=%s output=%s", id, job.SourcePath, job.OutputPath)

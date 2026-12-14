@@ -84,6 +84,30 @@
     border-radius: 6px; padding: 5px 10px; font: inherit; width: 180px;
   }
   #filter:focus { outline: none; border-color: var(--accent); }
+  /* The encode-details modal (issue #65, ADR 0017): never navigates
+     away — a fixed overlay above the page. The dialog scrolls if
+     the command line runs long; the exact invocation renders in
+     monospace. Outside every scroll pane, so the per-second frames
+     never touch it. */
+  .modal {
+    position: fixed; inset: 0; background: rgba(0, 0, 0, .55);
+    z-index: 5; display: flex; align-items: center; justify-content: center;
+    padding: 20px;
+  }
+  .modal[hidden] { display: none; }
+  .dialog {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    max-width: 720px; width: 100%; max-height: 80vh; overflow-y: auto;
+    padding: 14px 18px 18px;
+  }
+  .cmd {
+    font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+    padding: 10px 12px; white-space: pre-wrap; word-break: break-all;
+    margin: 8px 0 2px;
+  }
+  .kv { display: grid; grid-template-columns: 92px 1fr; gap: 5px 10px; margin: 10px 0; }
+  .kv .k { color: var(--dim); }
 </style>
 </head>
 <body>
@@ -131,6 +155,16 @@
     <ul id="startup-skipped"><li class="empty">no startup skips</li></ul>
   </section>
 </main>
+<div id="modal" class="modal" hidden>
+  <div class="dialog">
+    <div class="row">
+      <span class="name" id="details-title"></span>
+      <span class="spacer"></span>
+      <button data-cmd="details-close">Close</button>
+    </div>
+    <div id="details-body"></div>
+  </div>
+</div>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
@@ -228,6 +262,8 @@ document.addEventListener("click", (ev) => {
     case "rearm":    post("/api/rearm", {source_path: path}); break;
     case "forget":   post("/api/forget", {source_path: path}); break;
     case "reencode": post("/api/reencode", {output_path: path}); break;
+    case "details":      showDetails(path); break;
+    case "details-close": closeDetails(); break;
     case "reorder":  post("/api/reorder", {source_path: path, direction: btn.dataset.dir}); break;
   }
 });
@@ -365,15 +401,59 @@ let lastHistory = null;
 function renderHistory(h) {
   $("avg").textContent = h.avg_duration_ms ? " · avg " + fmtDur(h.avg_duration_ms) : "";
   const histList = h.entries.filter(e => matches(e.source_path));
+  // The Details modal reads the entry straight from this response
+  // (issue #65): keyed by output path — the same identity Re-encode
+  // uses — so no new route and nothing to re-fetch.
+  detailsByOutput = new Map(h.entries.map(e => [e.output_path, e]));
   setHTML($("history"), histList.length ? histList.map(e => `
       <tr>
         <td class="name">${esc(base(e.source_path))}${e.witnessed ? "" : ' <span class="meta">(inferred)</span>'}</td>
         <td class="num">${new Date(e.completed_at).toLocaleString()}</td>
         <td class="num">${fmtDur(e.duration_ms)}</td>
-        <td><button data-cmd="reencode" data-path="${esc(e.output_path)}">Re-encode</button></td>
+        <td><button data-cmd="reencode" data-path="${esc(e.output_path)}">Re-encode</button>
+            <button title="How this file was encoded" data-cmd="details" data-path="${esc(e.output_path)}">Details</button></td>
       </tr>`).join("") : '<tr><td colspan="4" class="empty">no completions yet</td></tr>');
   setSectionVisible("history", histList.length > 0);
 }
+
+// The Details modal (issue #65, ADR 0017): the how-and-why of one
+// completion, from the entry the page already holds. Never navigates
+// away; the press-aware, diff-skipped rendering never touches it —
+// it renders once on open, like the command buttons it sits beside.
+let detailsByOutput = new Map();
+function subtitleText(s) {
+  if (s.subtitle_mode === "scan") return "Foreign Audio Scan — HandBrake detects foreign segments and burns forced subtitles";
+  if (s.subtitle_mode === "forced") return `forced English subtitle, burned in (track ${s.subtitle_track}${s.subtitle_lang ? " · " + esc(s.subtitle_lang) : ""}${s.subtitle_title ? " · " + esc(s.subtitle_title) : ""})`;
+  if (s.subtitle_mode === "english") return "full English subtitle, burned in — no English audio was found";
+  return esc(s.subtitle_mode);
+}
+function showDetails(outputPath) {
+  const e = detailsByOutput.get(outputPath);
+  if (!e) return;
+  $("details-title").textContent = base(e.source_path);
+  let body = `<div class="kv">
+    <span class="k">completed</span><span>${new Date(e.completed_at).toLocaleString()} · ${fmtDur(e.duration_ms)} · ${e.witnessed ? "witnessed" : "inferred"}</span>`;
+  if (e.selection) {
+    const s = e.selection;
+    body += `<span class="k">audio</span><span>track ${s.audio_track}${s.audio_lang ? " (" + esc(s.audio_lang) + ")" : ""} — ${esc(s.audio_reason)}${s.audio_detail ? ' <span class="note">' + esc(s.audio_detail) + "</span>" : ""}</span>`;
+    body += `<span class="k">subtitle</span><span>${subtitleText(s)}</span>`;
+  } else {
+    body += `<span class="k">audio</span><span><span class="empty">parameters not recorded (predates this build)</span></span>`;
+  }
+  body += `</div>`;
+  if (e.cli_args && e.cli_args.length) {
+    // Quote args with whitespace so the rendered line is re-runnable
+    // by hand — the parameters, exactly as the encode ran them.
+    const line = "HandBrakeCLI " + e.cli_args.map(a => /\s/.test(a) ? '"' + a + '"' : a).join(" ");
+    body += `<div class="meta" style="margin-top:12px">exact invocation</div><pre class="cmd">${esc(line)}</pre>`;
+  }
+  setHTML($("details-body"), body);
+  $("modal").hidden = false;
+}
+function closeDetails() { $("modal").hidden = true; }
+// Esc closes; a click on the backdrop (not the dialog) closes.
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeDetails(); });
+$("modal").addEventListener("click", (ev) => { if (ev.target === $("modal")) closeDetails(); });
 
 async function loadHistory() {
   try {

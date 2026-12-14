@@ -337,3 +337,59 @@ func TestOpenAbsentFileIsEmpty(t *testing.T) {
 		t.Errorf("Len = %d for absent journal, want 0", j.Len())
 	}
 }
+
+// ADR 0017's additive fields round-trip: the Selection with its
+// reasons and the exact CLI invocation persist per completion, and
+// pre-field lines parse unchanged — the torn-tail and legacy
+// guarantees the journal always carried.
+func TestSelectionAndCLIArgsRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".history.jsonl")
+	j, err := Open(path, 100)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	want := &SelectionRecord{
+		AudioTrack:    2,
+		AudioLang:     "eng",
+		AudioReason:   "English audio track",
+		SubtitleMode:  "scan",
+		SubtitleTrack: 0,
+		EnglishAudio:  true,
+	}
+	if err := j.Append(Record{
+		SourcePath: "/in/x.mkv", OutputPath: "/out/x.m4v",
+		Witnessed: true,
+		Selection: want,
+		CLIArgs:   []string{"--audio", "2,2", "--aencoder", "copy"},
+	}); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+
+	j2, err := Open(path, 100)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	got, ok := j2.Get("/out/x.m4v")
+	if !ok {
+		t.Fatal("entry missing after reopen")
+	}
+	if got.Selection == nil || got.Selection.AudioReason != want.AudioReason || got.Selection.SubtitleMode != "scan" {
+		t.Fatalf("selection did not round-trip: %+v", got.Selection)
+	}
+	if len(got.CLIArgs) != 4 || got.CLIArgs[1] != "2,2" {
+		t.Fatalf("cli_args did not round-trip: %v", got.CLIArgs)
+	}
+
+	// Legacy lines parse without the fields.
+	if err := os.WriteFile(path, []byte(`{"source_path":"/in/old.mkv","output_path":"/out/old.m4v","witnessed":true}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	j3, err := Open(path, 100)
+	if err != nil {
+		t.Fatalf("legacy reopen: %v", err)
+	}
+	legacy, ok := j3.Get("/out/old.m4v")
+	if !ok || legacy.Selection != nil || legacy.CLIArgs != nil {
+		t.Fatalf("legacy entry gained phantom fields: %+v", legacy)
+	}
+}
