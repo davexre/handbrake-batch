@@ -195,7 +195,7 @@ with auth, or firewall rules).
 | `GET /` | The dashboard: one embedded page, no build tooling |
 | `GET /api/queue` | Queue snapshot: paused flag, counts (queued / running / awaiting / parked / startup-skipped / skipped), running jobs with live progress, sources awaiting stability — newly arrived and still copying, or changed since last seen — queued, parked, and startup-skipped jobs |
 | `GET /api/progress` | The same snapshot streamed over Server-Sent Events, one frame per second |
-| `GET /api/history?limit=20` | Recent completions from the journal with encode durations and their rolling average (limit capped at 100) |
+| `GET /api/history?limit=20` | Recent completions from the journal with encode durations and their rolling average (limit capped at 100) — each entry carrying the Selection with its reasons and the exact CLI invocation (ADR 0017) |
 | `POST /api/pause` / `POST /api/resume` | Queue commands: workers finish in-flight encodes, then start nothing new. Pause is **not** remembered across restarts |
 | `POST /api/cancel` `{"source_path": "…"}` | Stop an in-flight encode: the job is parked with its attempt budget **preserved** (not spent, not reset) and re-armable |
 | `POST /api/hold` `{"source_path": "…"}` | Park a queued job without encoding it — "held by operator". The hold outlasts restarts and **blocks re-arm** (a source change does not release it); only Re-arm does |
@@ -232,7 +232,12 @@ Recent completions table sits above the startup skips — the live
 signal first. The filter matches titles only — never the
 completion date, duration, or attempt counts — and narrows what is
 on screen; it does not search the journal beyond the recent
-completions shown.
+completions shown. Each completions row also carries a **Details**
+button (ADR 0017): a modal — never a page navigation — showing the
+Selection's per-track reasons (why that audio track, why that
+subtitle mode) and the exact HandBrakeCLI invocation the encode ran
+with, re-runnable by hand. Completions from before this build show
+*parameters not recorded* rather than a guess.
 
 ## Quick start
 
