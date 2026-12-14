@@ -15,6 +15,7 @@ import (
 	"handbrake-batch/watcher/internal/inflight"
 	"handbrake-batch/watcher/internal/journal"
 	"handbrake-batch/watcher/internal/queue"
+	"handbrake-batch/watcher/internal/selection"
 	"handbrake-batch/watcher/internal/state"
 )
 
@@ -935,5 +936,49 @@ func TestRunJobPublishFailureIsHonestFailure(t *testing.T) {
 	}
 	if recOut, ok := jrnl.Get(final); ok {
 		t.Fatalf("the journal vouched an output that never landed: %+v", recOut)
+	}
+}
+
+// ADR 0017 end-to-end: a successful encode's completion record
+// carries the business logic it ran under — the Selection's
+// per-track reasons and the exact invocation — read back from the
+// journal exactly as the Details modal will read it.
+func TestRunJobCompletionCarriesSelectionAndArgs(t *testing.T) {
+	cfg, q, jrnl, source, final := stage(t, 5)
+	enc := newTestEncoder(t, fakeHandBrakeWriting(t, 0))
+	processing := processingPathFor(t, cfg, source)
+	stop := make(chan struct{})
+
+	q.Enqueue(source, processing, "movie.mkv", false)
+	job := q.Dequeue()
+	if job == nil {
+		t.Fatal("setup: job did not dequeue")
+	}
+
+	runJob(0, q, enc, cfg, testPaths(cfg), stop, job, inflight.New(), jrnl)
+
+	rec, ok := jrnl.Get(final)
+	if !ok {
+		t.Fatal("no completion record")
+	}
+	if rec.Selection == nil {
+		t.Fatal("the selection did not ride the completion record")
+	}
+	// The fake ffprobe serves the case_01 fixture: English audio
+	// with a forced-disposition subtitle — the golden Selection.
+	if rec.Selection.AudioReason != selection.ReasonEnglishAudio {
+		t.Errorf("audio reason = %q, want the English-audio pick", rec.Selection.AudioReason)
+	}
+	if rec.Selection.SubtitleMode != selection.ModeForced {
+		t.Errorf("subtitle mode = %q, want the forced pick", rec.Selection.SubtitleMode)
+	}
+	if len(rec.CLIArgs) == 0 {
+		t.Fatal("the exact invocation did not ride the completion record")
+	}
+	// The args ARE the parameters: the rendered invocation matches
+	// what the encoder would build for the same decision.
+	joined := strings.Join(rec.CLIArgs, " ")
+	if !strings.Contains(joined, "movie.m4v") || !strings.Contains(joined, "--audio") {
+		t.Errorf("the recorded invocation does not look like the encode's command line: %s", joined)
 	}
 }

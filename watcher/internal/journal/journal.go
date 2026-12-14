@@ -31,6 +31,25 @@ const DefaultMaxEntries = 10000
 
 // Record is one completed job in the journal. The fingerprint
 // (SourcePath, SourceSize, SourceModTime) is captured at encode time.
+// SelectionRecord is the encode's business logic as recorded per
+// completion (ADR 0017): the chosen audio track with the reason it
+// won, and the subtitle behavior. The journal owns the type — the
+// durable store keeps no dependency on the policy package — and
+// runJob maps the Selection's own Decision into it at success.
+// Additive fields: entries predating them read as absent, which
+// the dashboard shows as "not recorded", never as wrong.
+type SelectionRecord struct {
+	AudioTrack    int    `json:"audio_track"`
+	AudioLang     string `json:"audio_lang,omitempty"`
+	AudioReason   string `json:"audio_reason,omitempty"`
+	AudioDetail   string `json:"audio_detail,omitempty"`
+	SubtitleMode  string `json:"subtitle_mode,omitempty"` // forced, english, or scan
+	SubtitleTrack int    `json:"subtitle_track,omitempty"`
+	SubtitleLang  string `json:"subtitle_lang,omitempty"`
+	SubtitleTitle string `json:"subtitle_title,omitempty"`
+	EnglishAudio  bool   `json:"english_audio"`
+}
+
 type Record struct {
 	SourcePath    string    `json:"source_path"`
 	OutputPath    string    `json:"output_path"`
@@ -43,6 +62,14 @@ type Record struct {
 	// pre-existing and inferred entries read as zero, which the
 	// dashboard shows as unknown rather than wrong.
 	DurationMs int64 `json:"duration_ms,omitempty"`
+	// Selection is the business logic the encode ran under (ADR
+	// 0017): the why of each track pick. Additive — absent on
+	// entries predating the field.
+	Selection *SelectionRecord `json:"selection,omitempty"`
+	// CLIArgs is the exact HandBrakeCLI argument vector the encode
+	// ran with (ADR 0017) — the parameters, re-runnable by hand.
+	// Additive, same as Selection.
+	CLIArgs []string `json:"cli_args,omitempty"`
 }
 
 // Matches reports whether a source file is unchanged since this record's

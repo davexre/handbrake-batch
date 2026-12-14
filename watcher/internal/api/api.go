@@ -297,6 +297,11 @@ type historyEntry struct {
 	CompletedAt time.Time `json:"completed_at"`
 	Witnessed   bool      `json:"witnessed"`
 	DurationMs  int64     `json:"duration_ms"` // 0 = unknown (pre-ADR-0003 or inferred)
+	// The encode's business logic (ADR 0017): absent on entries
+	// predating the field — the modal shows "not recorded", never a
+	// lie.
+	Selection *journal.SelectionRecord `json:"selection,omitempty"`
+	CLIArgs   []string                  `json:"cli_args,omitempty"`
 }
 
 type historyResponse struct {
@@ -328,6 +333,8 @@ func (s *Server) serveHistory(w http.ResponseWriter, r *http.Request) {
 			CompletedAt: rec.CompletedAt,
 			Witnessed:   rec.Witnessed,
 			DurationMs:  rec.DurationMs,
+			Selection:  rec.Selection,
+			CLIArgs:    rec.CLIArgs,
 		})
 		if rec.DurationMs > 0 {
 			total += rec.DurationMs

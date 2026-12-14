@@ -211,6 +211,17 @@ curl -s "http://127.0.0.1:$API/api/history" | grep -q '"duration_ms":[0-9]' \
   || { echo "FAIL: no duration in history"; exit 1; }
 curl -s "http://127.0.0.1:$API/api/history" | grep -q '"avg_duration_ms":[0-9]' \
   || { echo "FAIL: no average duration"; exit 1; }
+# The encode's business logic rides the entry (issue #65, ADR 0017):
+# the Selection's reasons and the exact invocation, served for the
+# Details modal — and the page carries the modal surface itself.
+curl -s "http://127.0.0.1:$API/api/history" | grep -q '"selection": *{' \
+  || { echo "FAIL: no selection in the completion record"; exit 1; }
+curl -s "http://127.0.0.1:$API/api/history" | grep -q '"cli_args": *\[' \
+  || { echo "FAIL: no cli_args in the completion record"; exit 1; }
+curl -s "http://127.0.0.1:$API/" | grep -q 'id="modal"' \
+  || { echo "FAIL: the Details modal is missing from the page (issue #65)"; exit 1; }
+curl -s "http://127.0.0.1:$API/" | grep -q 'data-cmd="details"' \
+  || { echo "FAIL: the Details button is missing from the page (issue #65)"; exit 1; }
 COUNT2=$(invocations)
 
 echo "== source change mid-encode: visible as awaiting stability =="

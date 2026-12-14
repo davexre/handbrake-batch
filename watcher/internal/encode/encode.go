@@ -42,6 +42,11 @@ type Result struct {
 	Stderr       string
 	LastProgress string // last "Encoding: task N of M, X %" line observed
 	Decision     *selection.Decision
+	// Args is the exact HandBrakeCLI argument vector the encode ran
+	// with (ADR 0017) — the parameters the completion record
+	// persists beside the Selection's reasons. Set whenever a
+	// Decision is.
+	Args []string
 }
 
 // Encoder probes and encodes one file at a time with HandBrakeCLI.
@@ -131,6 +136,10 @@ func (e *Encoder) Encode(ctx context.Context, sourcePath, outputPath string, onP
 	}
 
 	args := e.buildArgs(decision, sourcePath, outputPath)
+	// The exact invocation rides the Result (ADR 0017): the
+	// completion record persists the parameters beside the
+	// Selection's reasons.
+	result.Args = args
 
 	// --------------------------------------------------------------
 	// Dry run: show the command, encode nothing. Reported as a skip so
