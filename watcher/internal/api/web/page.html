@@ -108,6 +108,26 @@
   }
   .kv { display: grid; grid-template-columns: 92px 1fr; gap: 5px 10px; margin: 10px 0; }
   .kv .k { color: var(--dim); }
+  /* The re-encode options menu (issue #68, ADR 0018): a native
+     <details> — no JS positioning to get wrong, no framework. The
+     summary reads as the row's Re-encode button; the items are the
+     one-shot overrides. */
+  details.menu { display: inline-block; position: relative; }
+  details.menu > summary {
+    list-style: none; cursor: pointer; user-select: none;
+    background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 5px 12px; font: inherit;
+  }
+  details.menu > summary::-webkit-details-marker { display: none; }
+  details.menu[open] > summary { border-color: var(--accent); }
+  details.menu > div {
+    position: absolute; right: 0; z-index: 3; margin-top: 6px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+    padding: 6px; display: flex; flex-direction: column; gap: 4px;
+    white-space: nowrap; box-shadow: 0 6px 24px rgba(0,0,0,.45);
+  }
+  details.menu button { text-align: left; border-color: transparent; }
+  details.menu button:hover { border-color: var(--accent); }
 </style>
 </head>
 <body>
@@ -261,7 +281,17 @@ document.addEventListener("click", (ev) => {
     case "hold":     post("/api/hold", {source_path: path}); break;
     case "rearm":    post("/api/rearm", {source_path: path}); break;
     case "forget":   post("/api/forget", {source_path: path}); break;
-    case "reencode": post("/api/reencode", {output_path: path}); break;
+    case "reencode": {
+      // One-shot overrides ride the button's data attributes
+      // (issue #68): dataset carries them as plain strings — never
+      // interpolated into JS — and the body forwards them once.
+      const ov = {};
+      if (btn.dataset.sub) ov.subtitle_mode = btn.dataset.sub;
+      if (btn.dataset.audio) ov.audio_track = parseInt(btn.dataset.audio, 10);
+      post("/api/reencode", {output_path: path, overrides: Object.keys(ov).length ? ov : undefined});
+      btn.closest("details") && btn.closest("details").removeAttribute("open");
+      break;
+    }
     case "details":      showDetails(path); break;
     case "details-close": closeDetails(); break;
     case "reorder":  post("/api/reorder", {source_path: path, direction: btn.dataset.dir}); break;
@@ -410,7 +440,12 @@ function renderHistory(h) {
         <td class="name">${esc(base(e.source_path))}${e.witnessed ? "" : ' <span class="meta">(inferred)</span>'}</td>
         <td class="num">${new Date(e.completed_at).toLocaleString()}</td>
         <td class="num">${fmtDur(e.duration_ms)}</td>
-        <td><button data-cmd="reencode" data-path="${esc(e.output_path)}">Re-encode</button>
+        <td>${e.selection ? `<details class="menu"><summary>Re-encode</summary><div>
+              <button data-cmd="reencode" data-path="${esc(e.output_path)}">as before</button>
+              <button title="No subtitles — the mislabeled-track escape hatch" data-cmd="reencode" data-path="${esc(e.output_path)}" data-sub="none">without subtitles</button>
+              <button title="HandBrake detects foreign segments" data-cmd="reencode" data-path="${esc(e.output_path)}" data-sub="scan">Foreign Audio Scan</button>
+              <button title="One-shot: force the next audio track" data-cmd="reencode" data-path="${esc(e.output_path)}" data-audio="${e.selection.audio_track + 1}">next audio track</button>
+            </div></details>` : `<button data-cmd="reencode" data-path="${esc(e.output_path)}">Re-encode</button>`}
             <button title="How this file was encoded" data-cmd="details" data-path="${esc(e.output_path)}">Details</button></td>
       </tr>`).join("") : '<tr><td colspan="4" class="empty">no completions yet</td></tr>');
   setSectionVisible("history", histList.length > 0);

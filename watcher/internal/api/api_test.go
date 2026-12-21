@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"bufio"
 	"context"
 	"encoding/json"
@@ -1115,5 +1116,49 @@ func TestDashboardDetailsModalSurface(t *testing.T) {
 	}
 	if !strings.Contains(s, "detailsByOutput") {
 		t.Error("the client-side entry map is gone — the modal would have nothing to read")
+	}
+}
+
+// ADR 0018's plumbing: a re-encode with one-shot overrides enqueues
+// a cycle carrying the instruction, and the queue delivers it to
+// the worker untouched.
+func TestReencodeCarriesOverrides(t *testing.T) {
+	ts, q, _, jrnl, input, output, _, _ := newServer(t)
+	source := filepath.Join(input, "movie.mkv")
+	if err := os.WriteFile(source, []byte("media"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	final := discovery.FinalOutputPath(output, "movie.mkv")
+	if err := os.MkdirAll(filepath.Dir(final), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(final, []byte("out"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := jrnl.Append(journal.Record{SourcePath: source, OutputPath: final, Witnessed: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	var status map[string]any
+	resp := postJSON(t, ts.URL+"/api/reencode",
+		`{"output_path":`+fmt.Sprintf("%q", final)+`,"overrides":{"subtitle_mode":"none","audio_track":3}}`, &status)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("reencode = %d %v", resp.StatusCode, status)
+	}
+	job := q.Dequeue()
+	if job == nil {
+		t.Fatal("no cycle enqueued")
+	}
+	if job.Override == nil || job.Override.SubtitleMode != "none" || job.Override.AudioTrack != 3 {
+		t.Fatalf("the override did not ride the cycle: %+v", job.Override)
+	}
+	// As-before carries no override.
+	if err := jrnl.Append(journal.Record{SourcePath: source, OutputPath: final, Witnessed: true}); err != nil {
+		t.Fatal(err)
+	}
+	postJSON(t, ts.URL+"/api/reencode", `{"output_path":`+fmt.Sprintf("%q", final)+`}`, &status)
+	job2 := q.Dequeue()
+	if job2 == nil || job2.Override != nil {
+		t.Fatalf("an as-before re-encode must carry no override: %+v", job2)
 	}
 }

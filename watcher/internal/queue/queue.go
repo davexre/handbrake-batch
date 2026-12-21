@@ -1,6 +1,8 @@
 package queue
 
 import (
+
+	"handbrake-batch/watcher/internal/selection"
 	"sync"
 	"time"
 )
@@ -30,6 +32,10 @@ type Job struct {
 	// displayed as its own blue list, never mixed into the parked
 	// rows. Held rides the parked family the same way.
 	StartupSkip bool
+	// Override is the job's one-shot encode override (ADR 0018):
+	// opaque to the queue — it rides from the re-encode command to
+	// the worker untouched.
+	Override *selection.Override
 	// EnqueueSeq orders the pending jobs (ADR 0004): stamped when a job
 	// enters the ready set as a fresh cycle — new, re-armed, restored —
 	// and preserved across plain rediscovery, which is the same cycle.
@@ -64,6 +70,20 @@ func NewQueue() *Queue {
 // flips back to pending immediately — the dying worker's teardown must not
 // consume the fresh cycle when it catches up — and every fresh cycle is
 // stamped to the back of the queue (ADR 0004: fresh cycles append).
+// EnqueueWith is Enqueue carrying a one-shot encode override
+// (ADR 0018): the re-encode command's instruction rides the
+// freshly enqueued cycle. Best-effort by necessity — a running
+// cycle enqueues behind itself (issue #22) and the entry exists;
+// if it does not, the override is dropped with the cycle.
+func (q *Queue) EnqueueWith(sourcePath, outputPath, relativePath string, reset bool, ov *selection.Override) {
+	q.Enqueue(sourcePath, outputPath, relativePath, reset)
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if j, ok := q.ready[sourcePath]; ok {
+		j.Override = ov
+	}
+}
+
 func (q *Queue) Enqueue(sourcePath, outputPath, relativePath string, reset bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
