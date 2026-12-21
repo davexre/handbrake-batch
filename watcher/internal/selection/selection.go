@@ -214,3 +214,35 @@ func IsEnglishLanguage(lang string) bool {
 	}
 	return false
 }
+
+// ModeNone is the operator-override mode (ADR 0018): no subtitles at
+// all — the escape hatch for a mislabeled "Forced" track that was
+// full dialogue (issue #68's motivating case).
+const ModeNone = "none"
+
+// Override is a one-shot, per-encode change to the business rules
+// (ADR 0018, issue #68): an operator's re-encode instruction that
+// outranks the Selection's own picks. Zero values mean unchanged.
+type Override struct {
+	SubtitleMode string `json:"subtitle_mode,omitempty"` // "", or a Mode to force (ModeNone for no subtitles)
+	AudioTrack   int    `json:"audio_track,omitempty"`  // 0 = unchanged; otherwise the 1-based ordinal to force
+}
+
+// Apply forces the override onto a decided Selection. Called after
+// Decide, before buildArgs renders — so the exact invocation and the
+// journal's encode-details record (ADR 0017) show the override that
+// actually ran, not the rule's original pick.
+func (d *Decision) Apply(o Override) {
+	if o.SubtitleMode != "" {
+		// Modes that need a track (forced, english) are not
+		// expressible as a one-line override without choosing the
+		// track too; the menu offers track-free modes only (none,
+		// scan) and the audio axis carries its own ordinal.
+		if o.SubtitleMode == ModeNone || o.SubtitleMode == ModeScan {
+			d.Subtitle = SubtitleDecision{Mode: o.SubtitleMode}
+		}
+	}
+	if o.AudioTrack > 0 {
+		d.Audio = AudioDecision{Track: o.AudioTrack, Reason: "operator override"}
+	}
+}

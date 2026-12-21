@@ -95,7 +95,7 @@ var progressRe = regexp.MustCompile(`^Encoding: task (\d+) of (\d+), ([0-9]+(?:\
 // HandBrakeCLI writing to outputPath (the .processing staging copy; the
 // watcher publishes it). onProgress, if non-nil, receives the live encode
 // percentage. The command honors ctx cancellation (source changed mid-encode).
-func (e *Encoder) Encode(ctx context.Context, sourcePath, outputPath string, onProgress func(percent float64)) (*Result, error) {
+func (e *Encoder) Encode(ctx context.Context, sourcePath, outputPath string, onProgress func(percent float64), override *selection.Override) (*Result, error) {
 	result := &Result{ExitCode: -1}
 
 	// --------------------------------------------------------------
@@ -118,6 +118,12 @@ func (e *Encoder) Encode(ctx context.Context, sourcePath, outputPath string, onP
 		result.Stderr = fmt.Sprintf("selection failed: %v", err)
 		log.Printf("encode skipped: %v: file=%s", err, sourcePath)
 		return result, nil
+	}
+	// A one-shot operator override (ADR 0018) outranks the rule's
+	// picks before anything renders — the exact invocation and the
+	// encode-details record show what actually ran.
+	if override != nil {
+		decision.Apply(*override)
 	}
 	result.Decision = decision
 
@@ -304,6 +310,8 @@ func (e *Encoder) buildArgs(decision *selection.Decision, sourcePath, outputPath
 	args = append(args, e.audioSlots.args()...)
 
 	switch decision.Subtitle.Mode {
+	case selection.ModeNone:
+		// The operator override (ADR 0018): no subtitle flags at all.
 	case selection.ModeForced, selection.ModeEnglish:
 		args = append(args,
 			"--subtitle", strconv.Itoa(decision.Subtitle.Track),

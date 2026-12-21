@@ -36,6 +36,7 @@ import (
 	"handbrake-batch/watcher/internal/journal"
 	"handbrake-batch/watcher/internal/poller"
 	"handbrake-batch/watcher/internal/queue"
+	"handbrake-batch/watcher/internal/selection"
 	"handbrake-batch/watcher/internal/state"
 )
 
@@ -451,6 +452,10 @@ type sourcePathBody struct {
 // the journal's native key.
 type outputPathBody struct {
 	OutputPath string `json:"output_path"`
+	// Overrides is the one-shot encode instruction (ADR 0018):
+	// subtitle mode and/or audio track, applied to this re-encode
+	// only. Absent = as before.
+	Overrides *selection.Override `json:"overrides"`
 }
 
 func (s *Server) serveCancel(w http.ResponseWriter, r *http.Request) {
@@ -531,7 +536,7 @@ func (s *Server) serveReencode(w http.ResponseWriter, r *http.Request) {
 	if err := state.Remove(s.deps.Paths.Sidecar(s.deps.Paths.Final(rel))); err != nil {
 		log.Printf("warning: clearing sidecar on re-encode failed: file=%s err=%v", rec.SourcePath, err)
 	}
-	s.deps.Queue.Enqueue(rec.SourcePath, processing, rel, true)
+	s.deps.Queue.EnqueueWith(rec.SourcePath, processing, rel, true, body.Overrides)
 	log.Printf("re-encode by operator command: file=%s output=%s", rec.SourcePath, body.OutputPath)
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "queued", "source_path": rec.SourcePath})
 }

@@ -51,7 +51,7 @@ var (
 // changes: the startup log line shows it, so `docker compose logs` always
 // reveals which code the container is actually running (the image is only
 // refreshed on an explicit `docker compose build` / `up --build`).
-const buildVersion = "2026-12-14-encode-details"
+const buildVersion = "2026-12-21-encode-overrides"
 
 func main() {
 	flag.Parse()
@@ -645,7 +645,7 @@ func runJob(id int, q *queue.Queue, enc *encode.Encoder, cfg *config.Config, pat
 
 	result, err := enc.Encode(jobCtx, job.SourcePath, job.OutputPath, func(pct float64) {
 		tracker.SetProgress(job.SourcePath, pct)
-	})
+	}, job.Override)
 
 	// The encode was signalled to stop mid-run. Which stop decides the
 	// outcome (GLOSSARY): an operator Cancel parks the job with its

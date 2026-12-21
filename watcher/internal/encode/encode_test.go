@@ -75,7 +75,7 @@ func TestEncodeSuccessStreamsProgressAndMasksNothing(t *testing.T) {
 	var seen []float64
 	result, err := enc.Encode(context.Background(), input, output, func(pct float64) {
 		seen = append(seen, pct)
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestEncodeMasksNonZeroExitWhenWorkResultIsZero(t *testing.T) {
 	enc, input := newTestEncoder(t, fakeHandBrake(t, 2))
 	output := filepath.Join(t.TempDir(), ".processing", "movie.m4v")
 
-	result, err := enc.Encode(context.Background(), input, output, nil)
+	result, err := enc.Encode(context.Background(), input, output, nil, nil)
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
 	}
@@ -128,7 +128,7 @@ func TestEncodeFailureKeepsExitCode(t *testing.T) {
 	enc, input := newTestEncoder(t, hb)
 	output := filepath.Join(t.TempDir(), ".processing", "movie.m4v")
 
-	result, err := enc.Encode(context.Background(), input, output, nil)
+	result, err := enc.Encode(context.Background(), input, output, nil, nil)
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
 	}
@@ -152,7 +152,7 @@ func TestEncodeSkipsWhenProbeFails(t *testing.T) {
 	input := filepath.Join(t.TempDir(), "movie.mkv")
 	os.WriteFile(input, []byte("fake"), 0o644)
 
-	result, err := enc.Encode(context.Background(), input, filepath.Join(t.TempDir(), "o.m4v"), nil)
+	result, err := enc.Encode(context.Background(), input, filepath.Join(t.TempDir(), "o.m4v"), nil, nil)
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestEncodeSkipsWhenNoAudio(t *testing.T) {
 	input := filepath.Join(t.TempDir(), "movie.mkv")
 	os.WriteFile(input, []byte("fake"), 0o644)
 
-	result, err := enc.Encode(context.Background(), input, filepath.Join(t.TempDir(), "o.m4v"), nil)
+	result, err := enc.Encode(context.Background(), input, filepath.Join(t.TempDir(), "o.m4v"), nil, nil)
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
 	}
@@ -192,7 +192,7 @@ func TestEncodeDryRunSkipsWithoutExecuting(t *testing.T) {
 	input := filepath.Join(t.TempDir(), "movie.mkv")
 	os.WriteFile(input, []byte("fake"), 0o644)
 
-	result, err := enc.Encode(context.Background(), input, filepath.Join(t.TempDir(), "o.m4v"), nil)
+	result, err := enc.Encode(context.Background(), input, filepath.Join(t.TempDir(), "o.m4v"), nil, nil)
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
 	}
@@ -307,5 +307,32 @@ func TestSummarizeOutputStripsProgressAndKeepsTail(t *testing.T) {
 	}
 	if !strings.Contains(lines[len(lines)-1], "diagnostic line 49") {
 		t.Errorf("excerpt tail should keep the last diagnostic, got %q", lines[len(lines)-1])
+	}
+}
+
+// The rendered invocation honors a one-shot override (ADR 0018):
+// no subtitle flags at all for ModeNone, the forced audio ordinal
+// otherwise — and the recorded Decision shows what actually ran.
+func TestEncodeRendersOverride(t *testing.T) {
+	enc, _ := newTestEncoder(t, fakeHandBrake(t, 0))
+	input := filepath.Join(t.TempDir(), "movie.mkv")
+	if err := os.WriteFile(input, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(t.TempDir(), "o.m4v")
+	result, err := enc.Encode(context.Background(), input, output, nil,
+		&selection.Override{SubtitleMode: selection.ModeNone, AudioTrack: 2})
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	joined := strings.Join(result.Args, " ")
+	if strings.Contains(joined, "--subtitle") {
+		t.Fatalf("ModeNone still renders subtitle flags: %s", joined)
+	}
+	if !strings.Contains(joined, "--audio 2,2") {
+		t.Fatalf("audio override not rendered: %s", joined)
+	}
+	if result.Decision.Audio.Reason != "operator override" {
+		t.Errorf("the recorded reason hides the override: %+v", result.Decision.Audio)
 	}
 }
