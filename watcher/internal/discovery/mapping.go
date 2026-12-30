@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"fmt"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -17,6 +18,9 @@ import (
 // option existed.
 type OutputMapping struct {
 	rules []mappingRule
+	// alphaIgnore is the leading-title-word list ignored when the
+	// {{alpha}} token buckets (issue #70, ADR 0019).
+	alphaIgnore []string
 }
 
 // mappingRule is one compiled {match, replace} pair.
@@ -33,8 +37,8 @@ type mappingRule struct {
 // An empty match is rejected here too: an empty regex matches at
 // every position of every path and cannot be what the operator
 // means by a rule.
-func NewOutputMapping(specs []config.OutputMappingSpec) (*OutputMapping, error) {
-	m := &OutputMapping{}
+func NewOutputMapping(specs []config.OutputMappingSpec, alphaIgnorePrefixes []string) (*OutputMapping, error) {
+	m := &OutputMapping{alphaIgnore: alphaIgnorePrefixes}
 	for i, spec := range specs {
 		if spec.Match == "" {
 			return nil, fmt.Errorf("rule %d: match must not be empty — an empty regex matches at every position and rewrites the whole path", i+1)
@@ -63,13 +67,22 @@ func (m *OutputMapping) Describe() []string {
 	return out
 }
 
+// alphaToken is the alphabetical-hierarchy token a rule's replace
+// may carry (issue #70, ADR 0019): "{{alpha}}" expands per file to
+// the bucket its title sorts under — A..Z, or 0-9 for digits — with
+// the configured ignore-prefixes applied first ("The Big Run" → B).
+const alphaToken = "{{alpha}}"
+
 // apply rewrites an input-relative path to its output-relative form:
 // the FIRST matching rule wins, an unmatched path mirrors unchanged.
-// ok is false when the winning rule's result is not a path the
-// watcher may write — empty, absolute, or climbing out with "..".
-// A $1 capture can build any of those, so the guard runs per file,
-// not at startup; the rule list is trusted operator config, but a
-// mistake must not write outside the output tree.
+// The {{alpha}} token expands from the title (the base name,
+// extension stripped, leading ignored words dropped, first
+// alphanumeric character bucketed). ok is false when the winning
+// rule's result is not a path the watcher may write — empty,
+// absolute, or climbing out with "..". A $1 capture can build any
+// of those, so the guard runs per file, not at startup; the rule
+// list is trusted operator config, but a mistake must not write
+// outside the output tree.
 func (m *OutputMapping) apply(rel string) (string, bool) {
 	if m.Empty() {
 		return rel, true
@@ -79,9 +92,54 @@ func (m *OutputMapping) apply(rel string) (string, bool) {
 			continue
 		}
 		mapped := r.match.ReplaceAllString(rel, r.replace)
+		if strings.Contains(mapped, alphaToken) {
+			mapped = strings.ReplaceAll(mapped, alphaToken, m.alphaBucket(baseTitle(rel)))
+		}
 		return mapped, mappable(mapped)
 	}
 	return rel, true
+}
+
+// baseTitle is the base name with its extension stripped.
+func baseTitle(rel string) string {
+	name := rel
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		name = name[i+1:]
+	}
+	return strings.TrimSuffix(name, path.Ext(name))
+}
+
+// alphaBucket buckets a title into the alphabetical hierarchy
+// (issue #70): leading configured words dropped ("the big run" →
+// "big run"), then the first alphanumeric character decides — a
+// digit buckets under 0-9, a letter under its uppercased self.
+// Titles with no alphanumeric character bucket under 0-9, the
+// honest catch-all.
+func (m *OutputMapping) alphaBucket(title string) string {
+	lower := strings.ToLower(strings.TrimSpace(title))
+	for {
+		dropped := false
+		for _, prefix := range m.alphaIgnore {
+			p := strings.ToLower(strings.TrimSpace(prefix)) + " "
+			if p != " " && strings.HasPrefix(lower, p) {
+				lower = strings.TrimSpace(strings.TrimPrefix(lower, p))
+				dropped = true
+				break
+			}
+		}
+		if !dropped {
+			break
+		}
+	}
+	for _, r := range lower {
+		switch {
+		case r >= '0' && r <= '9':
+			return "0-9"
+		case r >= 'a' && r <= 'z':
+			return strings.ToUpper(string(r))
+		}
+	}
+	return "0-9"
 }
 
 // mappable reports whether a mapped output-relative path may be

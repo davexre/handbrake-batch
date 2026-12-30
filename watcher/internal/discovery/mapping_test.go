@@ -10,7 +10,7 @@ import (
 
 func mustMapping(t *testing.T, specs ...config.OutputMappingSpec) *OutputMapping {
 	t.Helper()
-	m, err := NewOutputMapping(specs)
+	m, err := NewOutputMapping(specs, []string{"the"})
 	if err != nil {
 		t.Fatalf("NewOutputMapping: %v", err)
 	}
@@ -21,14 +21,14 @@ func mustMapping(t *testing.T, specs ...config.OutputMappingSpec) *OutputMapping
 // position and pattern, so the fatal line tells the operator exactly
 // which config line to fix (the preset-gate precedent, ADR 0008).
 func TestNewOutputMappingValidation(t *testing.T) {
-	if _, err := NewOutputMapping(nil); err != nil {
+	if _, err := NewOutputMapping(nil, []string{"the"}); err != nil {
 		t.Errorf("no rules must be the identity, got %v", err)
 	}
 
 	_, err := NewOutputMapping([]config.OutputMappingSpec{
 		{Match: "^movies/", Replace: "Movies/"},
 		{Match: "^(tv", Replace: "TV Shows/"},
-	})
+	}, []string{"the"})
 	if err == nil {
 		t.Fatal("a broken regex must be refused")
 	}
@@ -39,7 +39,7 @@ func TestNewOutputMappingValidation(t *testing.T) {
 		t.Errorf("error must quote the broken pattern, got: %v", err)
 	}
 
-	_, err = NewOutputMapping([]config.OutputMappingSpec{{Match: "", Replace: "x"}})
+	_, err = NewOutputMapping([]config.OutputMappingSpec{{Match: "", Replace: "x"}}, []string{"the"})
 	if err == nil {
 		t.Fatal("an empty match must be refused — it matches at every position")
 	}
@@ -178,4 +178,65 @@ func TestPathsOutputRelGuard(t *testing.T) {
 	if got, ok := bare.OutputRel("movies/Night.mkv"); !ok || got != "movies/Night.mkv" {
 		t.Errorf("bare Paths must be identity, got %q ok=%v", got, ok)
 	}
+}
+
+// The {{alpha}} token (issue #70, ADR 0019): the rule's replace
+// carries the token; each file's title (ignore-prefixes applied)
+// buckets it — A..Z, 0-9 for digits — the operator's Movies/A,
+// Movies/B, Movies/0-9 hierarchy.
+func TestAlphaTokenBuckets(t *testing.T) {
+	m := mustMapping(t,
+		testSpec{match: "^movies/", replace: "Movies/{{alpha}}/"}.spec(),
+		testSpec{match: "^tv/", replace: "TV Shows/"}.spec(),
+	)
+	cases := []struct{ rel, want string }{
+		{"movies/The Blues Brothers.mkv", "Movies/B/The Blues Brothers.mkv"},
+		{"movies/A Few Good Men.mkv", "Movies/A/A Few Good Men.mkv"},
+		{"movies/7 Samurai.mkv", "Movies/0-9/7 Samurai.mkv"},
+		{"movies/the accidental tourist.mkv", "Movies/A/the accidental tourist.mkv"},
+		{"tv/Show/S01E01.mkv", "TV Shows/Show/S01E01.mkv"},
+	}
+	for _, tc := range cases {
+		if got, ok := m.apply(tc.rel); !ok || got != tc.want {
+			t.Errorf("apply(%q) = %q ok=%v, want %q", tc.rel, got, ok, tc.want)
+		}
+	}
+}
+
+// The ignore-prefix list is per-deployment config (issue #70): a
+// custom list drops it, an empty list buckets the raw first word.
+func TestAlphaIgnorePrefixesConfigurable(t *testing.T) {
+	m := mustMapping(t, testSpec{match: "^movies/", replace: "M/{{alpha}}/"}.spec())
+	if got, _ := m.apply("movies/The Thing.mkv"); got != "M/T/The Thing.mkv" {
+		t.Errorf("empty ignore list = %q, want T", got)
+	}
+	m2, err := NewOutputMapping([]config.OutputMappingSpec{{Match: "^movies/", Replace: "M/{{alpha}}/"}}, []string{"the", "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := m2.apply("movies/A History of Violence.mkv"); got != "M/H/A History of Violence.mkv" {
+		t.Errorf("custom list = %q, want H", got)
+	}
+	if got, _ := m2.apply("movies/An Education.mkv"); got != "M/A/An Education.mkv" {
+		// "an" is not in the configured list (only "the", "a") — the
+		// raw first word buckets, which is the honest reading of an
+		// exact-word ignore list.
+		t.Errorf("an not in list = %q, want A", got)
+	}
+}
+
+// mustMapping with no prefixes — the zero list buckets raw.
+func mustMappingNoPrefix(t *testing.T, specs ...config.OutputMappingSpec) *OutputMapping {
+	t.Helper()
+	m, err := NewOutputMapping(specs, nil)
+	if err != nil {
+		t.Fatalf("NewOutputMapping: %v", err)
+	}
+	return m
+}
+
+type testSpec struct{ match, replace string }
+
+func (s testSpec) spec() config.OutputMappingSpec {
+	return config.OutputMappingSpec{Match: s.match, Replace: s.replace}
 }

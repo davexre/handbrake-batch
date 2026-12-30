@@ -355,6 +355,7 @@ func TestShippedExampleIsCopySafe(t *testing.T) {
   "SKIP_EXISTING_ON_START": 0,
   "DEBUG_LOGGING": 0,
   "JOURNAL_VOUCH": 1,
+  "ALPHA_IGNORE_PREFIXES": ["the"],
   "OUTPUT_MAPPINGS": []
 }`
 	var want map[string]any
@@ -460,4 +461,33 @@ func TestJournalVouchConfigSurface(t *testing.T) {
 			t.Error("JOURNAL_VOUCH=1 must keep the vouch armed")
 		}
 	})
+}
+
+// ALPHA_IGNORE_PREFIXES (issue #70, ADR 0019): the leading words
+// ignored when the {{alpha}} token buckets a title. config.json-only
+// (a list); the shipped default ignores "the".
+func TestAlphaIgnorePrefixesSurface(t *testing.T) {
+	t.Setenv("INPUT_DIR", t.TempDir())
+	t.Setenv("OUTPUT_DIR", t.TempDir())
+	t.Setenv("CONFIG_DIR", t.TempDir())
+	dir, _ := os.LookupEnv("CONFIG_DIR")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(cfg.AlphaIgnorePrefixes) != 1 || strings.ToLower(cfg.AlphaIgnorePrefixes[0]) != "the" {
+		t.Errorf("default = %v, want [the]", cfg.AlphaIgnorePrefixes)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.json"),
+		[]byte(`{"ALPHA_IGNORE_PREFIXES": ["The", "A", "L'"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(cfg.AlphaIgnorePrefixes) != 3 || cfg.AlphaIgnorePrefixes[2] != "L'" {
+		t.Errorf("custom list = %v", cfg.AlphaIgnorePrefixes)
+	}
 }

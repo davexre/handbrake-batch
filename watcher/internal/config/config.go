@@ -69,6 +69,11 @@ type Config struct {
 	// config.json's first structured key; every other key still
 	// mirrors an env var name.
 	OutputMappings []OutputMappingSpec
+	// AlphaIgnorePrefixes is the leading-title-word ignore list for
+	// the alphabetical bucket token (issue #70, ADR 0019): "The Big
+	// Run" buckets under B. config.json-only (a list), like
+	// OUTPUT_MAPPINGS; the shipped default ignores "the".
+	AlphaIgnorePrefixes []string
 	// WorkDir is the work root (ADR 0011): where the watcher keeps
 	// everything that is not an output — the .processing staging
 	// tree, .failed sidecars, the journal, the heartbeat, and the
@@ -231,6 +236,7 @@ func LoadFrom(configDirOverride string) (*Config, error) {
 		DebugLogging:        envBool("DEBUG_LOGGING"),
 		JournalVouch:        true,
 		WorkDir:             envOrDefault("WORK_DIR"),
+		AlphaIgnorePrefixes: defaultAlphaIgnorePrefixes,
 	}
 	// The -config-dir flag (ADR 0014) beats the env form and the
 	// hardcoded /config — applied BEFORE the JSON lookup, because
@@ -264,6 +270,16 @@ func LoadFrom(configDirOverride string) (*Config, error) {
 		// malformed mapping list is a hard error: the rules decide
 		// where files get written, and half-read rules are worse
 		// than none.
+		// ALPHA_IGNORE_PREFIXES (issue #70, ADR 0019): the
+		// leading words ignored when bucketing into the alphabetical
+		// hierarchy — config.json-only, like OUTPUT_MAPPINGS.
+		if raw, ok := overrides["ALPHA_IGNORE_PREFIXES"]; ok {
+			var prefixes []string
+			if err := json.Unmarshal(raw, &prefixes); err != nil {
+				return nil, fmt.Errorf("config.json ALPHA_IGNORE_PREFIXES: must be a list of strings: %w", err)
+			}
+			cfg.AlphaIgnorePrefixes = prefixes
+		}
 		if raw, ok := overrides["OUTPUT_MAPPINGS"]; ok {
 			specs, err := parseOutputMappings(raw)
 			if err != nil {
@@ -443,3 +459,9 @@ func applyJSONOverrides(cfg *Config, overrides map[string]json.RawMessage) {
 		}
 	}
 }
+
+// AlphaIgnorePrefixes is the configurable list of leading title
+// words ignored when bucketing into the alphabetical hierarchy
+// (issue #70, ADR 0019): "The Big Run" buckets under B, not T.
+// config.json-only (a list), like OUTPUT_MAPPINGS.
+var defaultAlphaIgnorePrefixes = []string{"the"}

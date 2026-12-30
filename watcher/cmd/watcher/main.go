@@ -51,7 +51,7 @@ var (
 // changes: the startup log line shows it, so `docker compose logs` always
 // reveals which code the container is actually running (the image is only
 // refreshed on an explicit `docker compose build` / `up --build`).
-const buildVersion = "2026-12-21-encode-overrides"
+const buildVersion = "2026-12-30-alpha-buckets"
 
 func main() {
 	flag.Parse()
@@ -108,7 +108,7 @@ func main() {
 	// deployment, not a per-file failure — every encode would carry a
 	// path the operator never meant — so refuse to start, naming the
 	// rule (the preset-gate precedent, ADR 0008).
-	mapping, err := discovery.NewOutputMapping(cfg.OutputMappings)
+	mapping, err := discovery.NewOutputMapping(cfg.OutputMappings, cfg.AlphaIgnorePrefixes)
 	if err != nil {
 		log.Fatalf("OUTPUT_MAPPINGS is not usable: %v — fix /config/config.json and restart", err)
 	}

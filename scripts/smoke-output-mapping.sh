@@ -77,7 +77,7 @@ cat > "$CFG/config.json" <<EOF
   "POLL_INTERVAL": "300ms",
   "MAX_ATTEMPTS": 2,
   "OUTPUT_MAPPINGS": [
-    {"match": "^movies/", "replace": "Film Library/"},
+    {"match": "^movies/", "replace": "Film Library/{{alpha}}/"},
     {"match": "^tv/", "replace": "TV Shows/"}
   ]
 }
@@ -118,7 +118,9 @@ grep -q "output mapping active" "$TMP/run1.log" \
   || { echo "FAIL: the startup log must announce the mapping"; exit 1; }
 grep -q 'OUTPUT_MAPPINGS: \^movies/ -> Film Library/' "$TMP/run1.log" \
   || { echo "FAIL: the startup log must list the rules"; exit 1; }
-[ -e "$OUT/Film Library/Night.m4v" ] || { echo "FAIL: movies/ did not land in Film Library/"; exit 1; }
+# The {{alpha}} token (issue #70, ADR 0019): Night buckets under N.
+[ -e "$OUT/Film Library/N/Night.m4v" ] || { echo "FAIL: movies/ did not land in the N bucket"; exit 1; }
+[ -e "$OUT/Film Library/Night.m4v" ] && { echo "FAIL: the output escaped its bucket"; exit 1; }
 [ -e "$OUT/TV Shows/Show/S01E01.m4v" ] || { echo "FAIL: tv/ did not land in TV Shows/"; exit 1; }
 [ -e "$OUT/misc/Clip.m4v" ] || { echo "FAIL: the unmatched path must mirror"; exit 1; }
 [ -e "$OUT/movies/Night.m4v" ] && { echo "FAIL: the output also landed at the unmapped mirror"; exit 1; }
