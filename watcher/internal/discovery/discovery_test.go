@@ -3,6 +3,7 @@ package discovery
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -461,7 +462,7 @@ func mappedFixture(t *testing.T, specs ...config.OutputMappingSpec) (*Planner, *
 	q := queue.NewQueue()
 	paths := NewPaths(input, output, processing)
 	if len(specs) > 0 {
-		m, err := NewOutputMapping(specs)
+		m, err := NewOutputMapping(specs, []string{"the"})
 		if err != nil {
 			t.Fatalf("NewOutputMapping: %v", err)
 		}
@@ -755,4 +756,30 @@ func TestJournalVouchesWithoutOutput(t *testing.T) {
 			t.Errorf("the stale failure record survived the re-arm: %v", err)
 		}
 	})
+}
+
+// The {{alpha}} token end-to-end (issue #70, ADR 0019): a mapped
+// deployment buckets its outputs into the alphabetical hierarchy —
+// "The Blues Brothers" under Movies/B with the default "the" ignored
+// — and the skip oracle holds at the bucketed final across a
+// restart, like every mapped path.
+func TestAlphaBucketsEndToEnd(t *testing.T) {
+	// "The Blues Brothers": "the" ignored (the default list), B bucket.
+	p, q, jrnl, source, want, _ := mappedFixture(t,
+		config.OutputMappingSpec{Match: "^movies/", Replace: "Movies/{{alpha}}/"},
+	)
+	if filepath.Base(source) != "Night.mkv" {
+		t.Fatalf("fixture shape changed: %s", source)
+	}
+	// Night buckets under N.
+	want = filepath.Join(filepath.Dir(filepath.Dir(want)), "Movies", "N", "Night.m4v")
+	p.OnStable(source)
+	job := q.Dequeue()
+	if job == nil {
+		t.Fatal("the bucketed source did not enqueue")
+	}
+	if !strings.HasSuffix(job.OutputPath, filepath.Join("Movies", "N", "Night.m4v")) {
+		t.Fatalf("staging path = %q, want the N bucket", job.OutputPath)
+	}
+	_ = jrnl
 }

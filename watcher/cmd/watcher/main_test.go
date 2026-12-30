@@ -508,7 +508,7 @@ func TestRunJobMappedOutputPublishesToRewrittenTree(t *testing.T) {
 	// honest on case-insensitive filesystems (macOS dev boxes) too.
 	m, err := discovery.NewOutputMapping([]config.OutputMappingSpec{
 		{Match: "^movies/", Replace: "Film Library/"},
-	})
+	}, []string{"the"})
 	if err != nil {
 		t.Fatalf("NewOutputMapping: %v", err)
 	}

@@ -777,7 +777,7 @@ func newMappedServer(t *testing.T, specs ...config.OutputMappingSpec) (*httptest
 		t.Fatalf("journal.Open: %v", err)
 	}
 	paths := discovery.NewPaths(input, output, processing)
-	m, err := discovery.NewOutputMapping(specs)
+	m, err := discovery.NewOutputMapping(specs, []string{"the"})
 	if err != nil {
 		t.Fatalf("NewOutputMapping: %v", err)
 	}

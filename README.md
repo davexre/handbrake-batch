@@ -379,7 +379,8 @@ Since v1.3.0 (ADR 0013), refined by v1.4.0 (ADR 0014), the surfaces split by
 | `SKIP_EXISTING_ON_START` | `0` | `1` = at this startup (if the census hasn't run yet), files already in the input tree are durably recorded as skipped instead of processed; only files that arrive or change afterwards are handled (ADR 0009) |
 | `DEBUG_LOGGING` | `0` | `1` = the poller's verbose logging — a documented key at last (ADR 0013): until now the env var was read by the poller directly, outside every documented surface |
 | `JOURNAL_VOUCH` | `1` | ADR 0016: a journal entry matching the source's fingerprint vouches completion **even when the encoded file has moved on** from its published path — the default, for deployments whose tooling relocates finished encodes. `0` restores the output-must-exist rule (deleting an output then forces a re-encode). config.json-only, no env form |
-| `OUTPUT_MAPPINGS` | *(unset)* | The ordered rule list rewriting input-relative paths into the output tree (ADR 0010) — a list, so **config.json-only**, no env form |
+| `OUTPUT_MAPPINGS` | *(unset)* | The ordered rule list rewriting input-relative paths into the output tree (ADR 0010) — a list, so **config.json-only**, no env form. A rule's replace may carry `{{alpha}}` (issue #70, ADR 0019): it expands per file to the bucket its title sorts under — `A`…`Z`, or `0-9` for digits — e.g. `{"match": "^movies/", "replace": "Movies/{{alpha}}/"}` puts *The Blues Brothers* under `Movies/B/` |
+| `ALPHA_IGNORE_PREFIXES` | `["the"]` | The leading title words ignored when `{{alpha}}` buckets (issue #70): *The Big Run* sorts under `B`, not `T`. config.json-only, no env form |
 
 ## Sonarr quality upgrades
 
