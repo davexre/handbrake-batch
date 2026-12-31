@@ -299,7 +299,9 @@ func (e *Encoder) Encode(ctx context.Context, sourcePath, outputPath string, onP
 // settings (HandBrakeCLI ignores a preset's AudioList for --audio
 // tracks, so the slots must ride the command line — issue #36, ADR
 // 0008), and the subtitle decision (a specific burned-in track, or
-// HandBrake's Foreign Audio Scan, burned in).
+// HandBrake's Foreign Audio Scan, burned in), and the normalized
+// Title tag — the saved name, so metadata can't contradict the
+// library (issue #72, ADR 0020).
 func (e *Encoder) buildArgs(decision *selection.Decision, sourcePath, outputPath string) []string {
 	audioTrack := strconv.Itoa(decision.Audio.Track)
 	args := []string{
@@ -323,6 +325,14 @@ func (e *Encoder) buildArgs(decision *selection.Decision, sourcePath, outputPath
 			"--subtitle-burned", "1",
 		)
 	}
+
+	// Normalize the Title tag (issue #72, ADR 0020): the source's
+	// embedded title can surface in Plex as the old name; the tag
+	// matches the name we're saving the file as — the output's base
+	// name, extension stripped — so the library reads one identity.
+	args = append(args,
+		"--metadata", "title="+strings.TrimSuffix(filepath.Base(outputPath), filepath.Ext(outputPath)),
+	)
 
 	return append(args, "-i", sourcePath, "-o", outputPath)
 }

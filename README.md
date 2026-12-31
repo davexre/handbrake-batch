@@ -30,7 +30,9 @@ optional GPU (VAAPI via `/dev/dri`) with a build arg.
 4. **Transcode** — Each file is probed with ffprobe and a Selection policy
    picks its audio and subtitle tracks (English audio preferred, forced
    subtitles burned, Foreign Audio Scan fallback); HandBrakeCLI then encodes
-   it with the configured preset.
+   it with the configured preset. The output's **Title tag is normalized to
+   the saved name** (ADR 0020) — the embedded source title can't contradict
+   the library's identity in Plex.
 5. **Publish** — Encodes land in `<work>/.processing/…` and are moved into their
    final path — mirrored from the input tree's structure, or rewritten by the
    [output mapping](#output-mapping) — atomically, so consumers never see a
