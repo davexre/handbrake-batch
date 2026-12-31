@@ -26,7 +26,7 @@ before planning anything — it is the status source of truth.
 | 17 | Encode details — the Selection with its reasons plus the exact CLI invocation ride each journal entry; Recent completions gains a per-row Details modal (issue #65) | [ADR 0017](adr/0017-encode-details.md) | #66 | Merged 2026-12-14; additive at every layer per the DurationMs precedent — legacy entries parse without phantom fields (pinned), pre-field completions read "parameters not recorded" honestly, and the smoke serves both the golden Selection's reasons and the exact invocation from a real encode |
 | 18 | Per-encode overrides — one-shot subtitle/audio overrides ride the re-encode command; a native-details options menu on each completions row (issue #68) | [ADR 0018](adr/0018-per-encode-overrides.md) | #69 | In flight |
 | 19 | Alpha buckets — the {{alpha}} token in a mapping rule's replace expands per file to the title's letter bucket, with a configurable ignore-prefix list (issue #70) | [ADR 0019](adr/0019-alpha-buckets.md) | #71 | In flight |
-| 20 | Title tag — every encode's command line sets the Title tag to the saved name, so metadata can't contradict the library (issue #72) | [ADR 0020](adr/0020-title-tag.md) | — | In flight |
+| 20 | Title tag — every encode's command line sets the Title tag to the saved name, so metadata can't contradict the library (issue #72) | [ADR 0020](adr/0020-title-tag.md) | #73 | In flight |
 
 Unsequenced future-work ideas live in GitHub Issues, labeled
 [`parking-lot`](https://github.com/davexre/handbrake-batch/issues?q=is%3Aissue+is%3Aopen+label%3Aparking-lot)
