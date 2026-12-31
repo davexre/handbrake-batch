@@ -30,7 +30,10 @@ chmod +x "$TMP/ffprobe.sh"
 # fake HandBrakeCLI: counts invocations, writes the -o output, "succeeds".
 cat > "$TMP/handbrake.sh" <<'EOF'
 #!/bin/sh
-echo run >> "$HBLOG"
+# Log the full invocation (still one line per run — the counts hold)
+# so the smoke can pin command-line contracts like the normalized
+# Title tag (issue #72).
+echo "run $*" >> "$HBLOG"
 out=""; prev=""
 for a in "$@"; do
   if [ "$prev" = "-o" ]; then out="$a"; fi
@@ -104,6 +107,10 @@ if [ "$(invocations)" != "$COUNT1" ]; then
 fi
 grep -q "skip: output exists and source unchanged" "$TMP/run2.log" \
   || { echo "FAIL: no skip log in run 2"; exit 1; }
+# The Title tag rides the command line, matching the saved name
+# (issue #72, ADR 0020) — the fake's invocation log proves it.
+grep -q -- "--metadata title=movie" "$HBLOG" \
+  || { echo "FAIL: the invocation carries no normalized Title tag"; exit 1; }
 kill -TERM $WPID; wait $WPID 2>/dev/null || true
 echo "run2: skipped (invocations=$COUNT1)"
 

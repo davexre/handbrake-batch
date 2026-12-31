@@ -232,6 +232,7 @@ func TestBuildArgsConstructsWatcherCommand(t *testing.T) {
 		"--arate", "auto,48",
 		"--subtitle", "3",
 		"--subtitle-burned", "1",
+		"--metadata", "title=S01E01",
 		"-i", "/input/Show/S01E01.mkv",
 		"-o", "/output/.processing/Show/S01E01.m4v",
 	}
@@ -254,6 +255,7 @@ func TestBuildArgsConstructsWatcherCommand(t *testing.T) {
 		"--arate", "auto,48",
 		"--subtitle", "scan",
 		"--subtitle-burned", "1",
+		"--metadata", "title=out",
 		"-i", "/in.mkv",
 		"-o", "/out.m4v",
 	}
@@ -334,5 +336,34 @@ func TestEncodeRendersOverride(t *testing.T) {
 	}
 	if result.Decision.Audio.Reason != "operator override" {
 		t.Errorf("the recorded reason hides the override: %+v", result.Decision.Audio)
+	}
+}
+
+
+// The Title tag matches the saved name wherever the file lands
+// (issue #72, ADR 0020): nested mirrored paths, mapped trees, and
+// alpha buckets all derive from the output base name.
+func TestBuildArgsTitleMatchesSavedName(t *testing.T) {
+	enc := NewEncoder("/hb", "/fp", "/p.json", "p", false)
+	d := &selection.Decision{
+		Audio:    selection.AudioDecision{Track: 1, Reason: selection.ReasonEnglishAudio},
+		Subtitle: selection.SubtitleDecision{Mode: selection.ModeNone},
+	}
+	for _, out := range []string{
+		"/work/.processing/Show/S01E01.m4v",
+		"/work/.processing/Film Library/B/The Blues Brothers.m4v",
+		"/out/plain.m4v",
+	} {
+		args := enc.buildArgs(d, "/in/x.mkv", out)
+		want := strings.TrimSuffix(filepath.Base(out), filepath.Ext(out))
+		found := false
+		for i, a := range args {
+			if a == "--metadata" && i+1 < len(args) && args[i+1] == "title="+want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("args for %s carry no title=%q: %q", out, want, args)
+		}
 	}
 }
